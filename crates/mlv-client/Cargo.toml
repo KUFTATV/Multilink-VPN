@@ -1,0 +1,8 @@
+[package]
+name = "mlv-client"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+mlv-proto.workspace = true
