@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 mlv-proto.workspace = true
+tun-rs = "2.8.18"
