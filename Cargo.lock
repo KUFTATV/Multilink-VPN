@@ -229,6 +229,7 @@ name = "mlv-server"
 version = "0.1.0"
 dependencies = [
  "mlv-proto",
+ "tun-rs",
 ]
 
 [[package]]

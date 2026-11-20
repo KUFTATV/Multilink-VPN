@@ -1,42 +1,63 @@
-use std::net::Ipv4Addr;
-use tun_rs::DeviceBuilder;
-fn main() -> std::io::Result<()> {
-    // Create the virtual interface "mlv0" with address 10.8.0.2/24
-    let dev = DeviceBuilder::new()
-        .name("mlv0")
-        .ipv4("10.8.0.2", 24, None)
-        .mtu(1400)
-        .build_sync()?;
+//This code sets up the core VPN client (mlv-client).
+// It creates a virtual network interface (a TUN device) on your machine and forwards raw
+// IP packets back and forth over UDP to a remote VPN server,
+// using the describe_packet function looked at earlier(lib.rs) to log the traffic.
+use std::io;
+use std::net::UdpSocket;
+use std::sync::Arc;
+use std::{env, process, thread};
 
-    println!("TUN {:?} is up, waiting for packets... (Ctrl+C to stop)", dev.name()?);
-// Buffer Creation for receiving 1500 byte packets
+use mlv_proto::describe_packet;
+use tun_rs::{DeviceBuilder, SyncDevice};
+
+fn main() -> io::Result<()> {
+    // Server address from the command line, e.g. 10.99.0.2:51820
+    let server = env::args()
+        .nth(1)
+        .expect("usage: mlv-client <server-ip:port>");
+
+    let dev = Arc::new(
+        DeviceBuilder::new()
+            .name("mlv0")
+            .ipv4("10.8.0.2", 24, None)
+            .mtu(1400)
+            .build_sync()?,
+    );
+
+    // Port 0 = let the system pick a free port; connect() fixes the destination
+    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0")?);
+    sock.connect(&server)?;
+    println!("client: TUN mlv0 = 10.8.0.2, tunnel to {server}");
+
+    // Second thread: server -> TUN
+    let (dev2, sock2) = (Arc::clone(&dev), Arc::clone(&sock));
+    thread::spawn(move || {
+        if let Err(e) = udp_to_tun(&dev2, &sock2) {
+            eprintln!("UDP -> TUN stopped: {e}");
+            process::exit(1);
+        }
+    });
+
+    // Main thread: TUN -> server
+    tun_to_udp(&dev, &sock)
+}
+
+/// Packets the system sends into mlv0 are forwarded to the server.
+fn tun_to_udp(dev: &SyncDevice, sock: &UdpSocket) -> io::Result<()> {
     let mut buf = [0u8; 1500];
     loop {
-        let n = dev.recv(&mut buf)?; // blocks until a packet arrives, like read()
-        // Cleaning the buffer(exp:10100111(Length n=8)0000000->10100111 and printing)
-        print_packet(&buf[..n]);
+        let n = dev.recv(&mut buf)?;
+        println!("-> {}", describe_packet(&buf[..n]));
+        sock.send(&buf[..n])?;
     }
 }
 
-/// Reads the IP header by hand and prints a one-line summary.
-fn print_packet(pkt: &[u8]) {
-    if pkt.is_empty() {
-        return;
-    }
-    match pkt[0] >> 4 {
-        // upper 4 bits of byte 0 = IP version
-        4 if pkt.len() >= 20 => {
-            let proto = match pkt[9] {
-                1 => "ICMP",
-                6 => "TCP",
-                17 => "UDP",
-                _ => "other",
-            };
-            let src = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
-            let dst = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
-            println!("IPv4 {src} -> {dst}  {proto}  {} bytes", pkt.len());
-        }
-        6 => println!("IPv6  {} bytes", pkt.len()),
-        v => println!("unknown IP version {v}, {} bytes", pkt.len()),
+/// Packets coming back from the server are written into mlv0.
+fn udp_to_tun(dev: &SyncDevice, sock: &UdpSocket) -> io::Result<()> {
+    let mut buf = [0u8; 1500];
+    loop {
+        let n = sock.recv(&mut buf)?;
+        println!("<- {}", describe_packet(&buf[..n]));
+        dev.send(&buf[..n])?;
     }
 }
