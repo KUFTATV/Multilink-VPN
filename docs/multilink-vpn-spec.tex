@@ -1,0 +1,776 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.2cm,headheight=14pt]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{needspace}
+\usepackage{caption}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,decorations.pathreplacing,patterns}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------- style
+\definecolor{mlvblue}{HTML}{2E4A7D}
+\definecolor{mlvbar}{HTML}{4A6FAE}
+\definecolor{mlvlight}{HTML}{EAEEF5}
+\definecolor{mlvaad}{HTML}{D6E0F0}
+
+\titleformat{\section}{\Large\bfseries\color{mlvblue}}{\thesection}{1em}{}
+\titleformat{\subsection}{\large\bfseries\color{mlvblue}}{\thesubsection}{1em}{}
+\titlespacing*{\section}{0pt}{1.4em}{0.7em}
+\titlespacing*{\subsection}{0pt}{1.1em}{0.5em}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Requirements Specification \quad MultiLink VPN}
+\fancyhead[R]{\small AY 2026/2027}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelsep=endash}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\thead}[1]{#1}
+\newcommand{\code}[1]{\texttt{#1}}
+\renewcommand{\arraystretch}{1.15}
+\usepackage{colortbl}
+
+% stick-figure actor for the use-case diagram
+\newcommand{\actor}[3]{% name, position, label
+  \begin{scope}[shift={#2}]
+    \draw (0,0.55) circle (0.17);
+    \draw (0,0.38) -- (0,-0.15);
+    \draw (-0.28,0.22) -- (0.28,0.22);
+    \draw (0,-0.15) -- (-0.22,-0.55);
+    \draw (0,-0.15) -- (0.22,-0.55);
+    \coordinate (#1) at (0,0.1);
+    \node[below,align=center,font=\small] at (0,-0.6) {#3};
+  \end{scope}}
+
+\begin{document}
+
+% ================================================================ title page
+\begin{titlepage}
+\centering
+{\large Republic of Tunisia\\
+Ministry of Higher Education and Scientific Research\\[1.2em]
+University of Tunis El Manar\\
+Higher Institute of Computer Science (ISI)\par}
+\vspace{3cm}
+{\large Course: Information Systems Design\par}
+\vspace{0.8cm}
+{\Large Project\par}
+\vspace{2cm}
+{\color{mlvblue}\rule{\linewidth}{0.8pt}\\[0.6em]
+{\Huge\bfseries Requirements Specification\par}
+\vspace{0.4em}
+{\LARGE MultiLink VPN\par}
+\vspace{0.3em}
+{\Large A link-aggregation VPN written in Rust\par}
+\rule{\linewidth}{0.8pt}\par}
+\vspace{0.4em}
+{\normalsize (aggregation of several Internet connections, encrypted tunnel\\
+and cloud aggregation server)\par}
+\vfill
+{\large
+\begin{tabular}{rl}
+Author: & Youssef Sabri\\
+Class: & 2nd year CS1\\
+Instructor: & Zakia Zouaighia\\
+Academic year: & 2026/2027
+\end{tabular}\par}
+\vspace{1cm}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% ================================================================ introduction
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+This document is the requirements specification for MultiLink VPN (MLV), a VPN written in Rust
+that combines several Internet connections (Wi-Fi, 4G, Ethernet) into a single encrypted connection.
+The client spreads packets across the available links; a cloud server puts them back in order and
+acts as a single exit point to the Internet, along the lines of products such as Speedify.
+
+Sections~1 and~2 define the project and its actors; Sections~3 and~4 list the functional and
+non-functional requirements; Sections~5 and~6 justify the technical choices and describe the
+architecture; Section~7 specifies the communication protocol; Section~8 covers constraints, risks
+and the schedule; Section~9 describes the self-hosted open-source edition; and Section~10 sets out
+the acceptance criteria and deliverables.
+
+% ================================================================ 1
+\section{Project overview}
+\subsection{Context and problem}
+Users often have several Internet accesses (a fibre or DSL box, a 4G hotspot, a second Wi-Fi
+network), but the operating system uses only one of them per connection. A load balancer assigns
+each TCP connection to one link, so a single download is still limited to the speed of one link.
+
+\begin{center}
+\itshape How can a single application connection benefit from the combined bandwidth of all links,
+for every application and without modifying them?
+\end{center}
+
+Aggregation is therefore performed at the IP-packet level, below the applications, through a virtual
+network interface (TUN). A single TCP flow (a download, a video call) can then use all the links at
+the same time.
+
+\subsection{Objectives}
+\textbf{Main objective:} a single application connection reaches at least 80\,\% of the combined
+bandwidth of the available links.
+\begin{enumerate}
+  \item Aggregate 2 to 4 links into one VPN session that is transparent to all applications.
+  \item Keep the connection open when a link fails, without breaking TCP sessions.
+  \item Encrypt all traffic between the client and the server.
+  \item Offer three modes: aggregation (throughput), redundancy (reliability) and backup.
+  \item Display the throughput, latency and loss of each link in real time.
+\end{enumerate}
+
+\subsection{Scope}
+\textbf{In scope:} Linux client (v1), then Windows client (v2); aggregation server on a Linux VPS;
+command-line interface and local web dashboard; account and key management.
+
+\textbf{Out of scope:} Android and iOS clients; multiple servers with geographic selection;
+content filtering; aggregated throughput above 1\,Gbit/s in version~1.
+
+% ================================================================ 2
+\section{System actors}
+The user's applications are not actors: they are unaware that the VPN exists.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l l L@{}}
+\toprule
+\thead{\textbf{Actor}} & \thead{\textbf{Type}} & \thead{\textbf{Role}}\\
+\midrule
+\textbf{User} & Primary & Starts the client, chooses the links and the mode, views statistics\\
+\textbf{Administrator} & Primary & Deploys the server, manages accounts and keys, monitors sessions\\
+\textbf{Network link} & Secondary & Carries the encrypted packets; reports its loss or return\\
+\textbf{Authentication server} & Secondary & Verifies credentials, issues session keys (built into the server in v1)\\
+\textbf{Internet} & Secondary & Receives the traffic leaving the server and returns the responses\\
+\bottomrule
+\end{tabularx}
+\end{center}
+The Administrator inherits the User's use cases (generalisation between actors).
+
+% ================================================================ 3
+\section{Functional requirements}
+\subsection{Requirements}
+The core of the system consists of four requirements (FR-03 to FR-06). Priorities follow the MoSCoW
+method.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L l@{}}
+\toprule
+\thead{ID} & \thead{Requirement} & \thead{Priority}\\
+\midrule
+FR-01 & Authenticate the user to the server (public key) & Must\\
+FR-02 & Detect active network interfaces and their gateway & Must\\
+FR-03 & Create a TUN interface and route all of the host's IP traffic through it & Must\\
+FR-04 & Open one UDP sub-tunnel per link, each socket bound to its interface & Must\\
+FR-05 & Send each packet on the link that will deliver it earliest & Must\\
+FR-06 & Reorder packets by sequence number (server and client) & Must\\
+FR-07 & Perform network address translation (NAT) on the server & Must\\
+FR-08 & Continuously measure the throughput, RTT and loss of each link & Must\\
+FR-09 & Remove a failed link in under 1\,s and re-add it when it comes back & Must\\
+FR-10 & Choose the mode: aggregation, redundancy, backup & Should\\
+FR-11 & Enable, disable or cap each link (e.g.\ 4G limited to 10\,GB/month) & Should\\
+FR-12 & Display per-link statistics (CLI and web dashboard) & Should\\
+FR-13 & Manage accounts and revoke a key on the server & Should\\
+FR-14 & Log connections and errors, without any traffic content & Should\\
+FR-15 & Exclude applications or addresses from the tunnel (split tunnelling) & Could\\
+FR-16 & Forward error correction (FEC) for lossy links & Could\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\Needspace{14cm}
+\subsection{Use case diagram}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  uc/.style={ellipse,draw,align=center,font=\small,inner sep=1.5pt,minimum height=0.75cm},
+  rel/.style={-{Straight Barb[length=1.6mm]},dashed},
+  lab/.style={font=\scriptsize,fill=white,inner sep=1pt},
+  x=1cm,y=1cm]
+  % system boundary
+  \draw[rounded corners=4pt] (0,0.3) rectangle (9.4,-10.0);
+  \node[anchor=north west,font=\bfseries] at (0.1,0.25) {MultiLink VPN system};
+
+  % use cases
+  \node[uc,very thick,draw=mlvblue,fill=mlvlight,font=\small\bfseries,minimum width=5.2cm] (est) at (4.7,-0.75) {Establish an aggregated session};
+  \node[uc] (det) at (1.75,-2.75) {Detect\\interfaces};
+  \node[uc] (sw)  at (4.7,-2.75) {Switch\\link};
+  \node[uc] (aut) at (7.65,-2.75) {Authenticate};
+  \node[uc,minimum width=4.2cm] (cfg) at (3.8,-4.3) {Configure links and mode};
+  \node[uc,minimum width=4.2cm] (sta) at (3.8,-5.3) {View statistics};
+  \node[uc,minimum width=4.2cm] (dis) at (3.8,-6.3) {Disconnect};
+  \node[uc,minimum width=3.2cm] (acc) at (3.3,-7.5) {Manage accounts};
+  \node[uc,minimum width=2.6cm] (rev) at (7.9,-7.5) {Revoke a key};
+  \node[uc,minimum width=4.4cm] (dep) at (4.1,-8.5) {Deploy and monitor the server};
+  \node[uc,minimum width=4.4cm] (gen) at (4.1,-9.45) {Generate a client configuration};
+
+  % include / extend
+  \draw[rel] (est) -- node[lab]{\guillemotleft include\guillemotright} (det);
+  \draw[rel] (est) -- node[lab]{\guillemotleft include\guillemotright} (aut);
+  \draw[rel] (sw)  -- node[lab]{\guillemotleft extend\guillemotright} (est);
+  \draw[rel] (rev) -- node[lab,above=1pt]{\guillemotleft extend\guillemotright} (acc);
+
+  % actors
+  \actor{user}{(-1.6,-3.0)}{User}
+  \actor{admin}{(-1.6,-8.4)}{Administrator}
+  \actor{inet}{(11.0,-0.6)}{Internet}
+  \actor{auth}{(11.0,-2.5)}{Authentication\\server}
+  \actor{link}{(11.0,-4.9)}{Network link}
+
+  % generalisation Administrator -> User
+  \draw[-{Triangle[open,length=3mm,width=3mm]}] (-1.6,-7.75) -- (-1.6,-4.15);
+
+  % associations
+  \draw (user) -- (est.west);
+  \foreach \u in {cfg,sta,dis} \draw (user) -- (\u.west);
+  \foreach \u in {acc,dep,gen} \draw (admin) -- (\u.west);
+  \draw (inet) -- (est);
+  \draw (auth) -- (aut);
+  \draw (link) -- (det.south east);
+  \draw (link) -- (sw.south east);
+\end{tikzpicture}
+\caption{Use case diagram of MultiLink VPN}
+\end{figure}
+
+\subsection{Textual description: ``Establish an aggregated session''}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+\textbf{Actors} & User (primary); network links, authentication server, Internet (secondary)\\
+\textbf{Preconditions} & Client installed with administrator rights; at least one active link; valid account\\
+\textbf{Postconditions} & TUN active, default route through the tunnel, at least one sub-tunnel open\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Main success scenario}
+\begin{enumerate}
+  \item The user starts the connection; the system detects and displays the active interfaces.
+  \item The system authenticates and negotiates a session key (Noise handshake, X25519).
+  \item The server creates the session and returns a session ID and a virtual IP address.
+  \item The system opens one UDP sub-tunnel per link, attached to the same session.
+  \item The system creates the TUN and points the default route at it, keeping a direct route to
+        the server on each link.
+  \item For each outgoing packet, the system numbers it, encrypts it and sends it on the link chosen
+        by the scheduler.
+  \item The server decrypts each packet and checks it against the anti-replay window, puts the
+        packets back in order, then forwards them to the Internet through NAT; responses follow the
+        reverse path.
+  \item The system displays per-link statistics and the status ``Connected''.
+\end{enumerate}
+
+\textbf{Alternative flows.}
+\emph{A1} single link: session without aggregation (step~1).
+\emph{A2} link lost: ``Switch link'' runs and the packets in flight on that link are resent on the
+remaining links as the same encrypted datagrams, never re-encrypted (step~6).
+\emph{A3} new link: a sub-tunnel is added (step~6).
+\emph{A4} redundancy mode: each packet is encrypted once and the same datagram is sent on two
+links; the server's anti-replay window drops the second copy.
+
+\textbf{Exceptions.}
+\emph{E1} authentication rejected: the use case ends, no route is changed.
+\emph{E2} server unreachable: 3 attempts, then the original routes are restored.
+\emph{E3} insufficient rights to create the TUN: the session is closed and an error message is shown.
+
+% ================================================================ 4
+\section{Non-functional requirements}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+\thead{\textbf{Category}} & \thead{\textbf{Measurable requirement}}\\
+\midrule
+Performance & Aggregated throughput $\geq$ 80\,\% of the sum of the links, up to 1\,Gbit/s; added latency $\leq$ 10\,ms\\
+Reordering & Maximum buffer wait configurable, 50\,ms by default\\
+Availability & Loss of a link detected in under 1\,s; no TCP session broken as long as one link remains\\
+Security & ChaCha20-Poly1305, X25519 keys renewed every hour, anti-replay; a (key, nonce) pair is never used to encrypt two different messages; kill switch: no clear-text packet during an outage\\
+Resources & Client $\leq$ 10\,\% of one core at 100\,Mbit/s, $\leq$ 30\,MB of RAM\\
+Compatibility & Linux client (kernel $\geq$ 5.4) in v1, Windows 10/11 via Wintun in v2; server on Ubuntu 22.04+\\
+MTU & TUN MTU set to 1400 bytes by default so the header fits without fragmentation; configurable for links with a smaller path MTU (see Section~7.1)\\
+Maintainability & No clippy warnings, rustfmt, test coverage $\geq$ 70\,\%, \code{unsafe} code limited to the system layer\\
+Usability & Connect with a single command (\code{mlv connect}); configuration in a single TOML file\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 5
+\section{Technical choices}
+\subsection{Technology stack}
+All code is written in Rust (stable toolchain), in a Cargo workspace with three crates: shared
+protocol, client and server.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l l L@{}}
+\toprule
+\thead{\textbf{Component}} & \thead{\textbf{Choice}} & \thead{\textbf{Rationale}}\\
+\midrule
+Async runtime & tokio & TUN reads, one task per link and the scheduler run in parallel on all cores\\
+Virtual interface & tun-rs (Wintun on Windows) & A single TUN API for every target system\\
+Link sockets & socket2 & Access to \code{SO\_BINDTODEVICE} and binding by source IP\\
+Key exchange & snow (Noise IK) & Proven WireGuard pattern: X25519, ChaCha20-Poly1305, BLAKE2s\\
+Encryption & chacha20poly1305 & Encrypts and authenticates in one pass, fast without AES hardware\\
+Interfaces and routes & rtnetlink, IP Helper API & Links and routes managed from code, without shell commands\\
+Configuration, CLI & serde + toml, clap & Typed, validated configuration; sub-commands with help\\
+Dashboard & axum + WebSocket & Live statistics on 127.0.0.1\\
+Logging & tracing & Structured logs per session and per link\\
+Testing & cargo test, proptest, tc netem, iperf3 & Reordering tests, link simulation, single-flow throughput\\
+Server NAT & nftables & Address translation done by the kernel\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Rationale for the components}
+\textbf{Rust.} At 1\,Gbit/s the system handles about 90\,000 packets per second in each direction.
+Rust compiles to native code, uses every core and has no garbage collector that would disturb the
+reordering timer. Its memory safety protects the server, which parses packets coming from the
+Internet. It produces a single binary that is easy to deploy.
+
+\textbf{TUN rather than a proxy.} A SOCKS proxy only serves applications that support it, and
+mostly TCP. The TUN receives the IP packets of every application, including games and video calls.
+
+\textbf{Per-packet distribution over UDP.} Distributing each packet, rather than each connection,
+lets a single download use every link. The sub-tunnels use UDP because carrying TCP inside TCP
+makes both layers retransmit at once and collapses throughput on lossy links.
+
+\textbf{Bound sockets and host routes.} Without binding, every socket leaves through the default
+route. Binding each socket to its interface forces it onto its link; a host route to the server
+prevents the tunnel traffic from looping back into the TUN.
+
+\textbf{Scheduler and reordering buffer.} The scheduler estimates the delivery time on each link
+(RTT/2 + queued bytes / rate) and picks the earliest, rather than a round-robin that would overload
+the slow link. The remaining disorder is corrected by the buffer: without it, TCP would treat the
+disorder as loss and halve its throughput. The 50\,ms limit prevents a lost packet from blocking
+the flow.
+
+\textbf{Encryption and header.} Because packets arrive out of order, the 64-bit sequence number
+serves at once as the nonce, as the input to the anti-replay window and as the reordering key. Each
+direction has its own key (Noise produces one per direction), and every message in a direction,
+data or control, takes its number from the same counter. The header also carries the session ID
+(which ties the links together), the link ID (statistics) and a send timestamp (RTT measurement
+without extra traffic).
+
+The fields that change from one copy of a packet to another (link ID, flags and timestamp) are kept
+out of the associated data. A packet that is sent more than once (redundancy mode, resending after a
+link is lost) is therefore encrypted only once, and the copies differ only in those unauthenticated
+fields. Re-encrypting a packet under the same nonce with different associated data would let an
+attacker forge messages, so the implementation never does it. Tampering with an unauthenticated
+field can at worst distort the statistics of one link.
+
+\textbf{Shared crate.} Client and server compile the same protocol code from \code{mlv-proto}, so
+they cannot drift apart.
+
+% ================================================================ 6
+\section{Application architecture}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=3pt,align=center,font=\small,minimum height=1.0cm,inner sep=4pt},
+  key/.style={box,very thick,draw=mlvblue,fill=mlvlight},
+  arr/.style={-{Stealth[length=2.2mm]}},
+  darr/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}}]
+  % client
+  \node[box,text width=3.2cm] (app) at (0,0) {\textbf{Applications}\\unmodified};
+  \node[box,text width=3.6cm] (tun) at (4.3,0) {\textbf{TUN interface}\\captures all IP traffic};
+  \node[key,text width=3.9cm] (sch) at (9.0,0) {\textbf{Scheduler}\\numbers, encrypts, distributes};
+  \node[draw,rounded corners=5pt,fit=(app)(tun)(sch),inner sep=8pt,inner ysep=12pt,yshift=5pt] (cbox) {};
+  \node[anchor=north west,font=\small\bfseries] at (cbox.north west) {Client host};
+  \draw[darr] (app) -- (tun);
+  \draw[darr] (tun) -- (sch);
+
+  % server
+  \node[box,text width=3.2cm] (nat) at (0,-4.0) {\textbf{NAT}\\exits with the server's IP};
+  \node[key,text width=3.6cm] (reo) at (4.3,-4.0) {\textbf{Reordering}\\max.\ wait 50\,ms};
+  \node[box,text width=3.9cm] (rcv) at (9.0,-4.0) {\textbf{Multi-link reception}\\decrypts, anti-replay};
+  \node[draw,rounded corners=5pt,fit=(nat)(reo)(rcv),inner sep=8pt,inner ysep=12pt,yshift=5pt] (sbox) {};
+  \node[anchor=north west,font=\small\bfseries] at (sbox.north west) {Aggregation server (VPS)};
+  \draw[darr] (nat) -- (reo);
+  \draw[darr] (reo) -- (rcv);
+
+  % links
+  \foreach \dx/\l in {-1.1/Wi-Fi,0/4G,1.1/Ethernet}{
+    \draw[darr] ($(sch.south)+(\dx,-0.35)$) -- node[fill=white,font=\scriptsize,inner sep=1.5pt]{\l} ($(rcv.north)+(\dx,0.55)$);
+  }
+  \node[font=\scriptsize,align=right,anchor=east] at (7.0,-2.0) {one encrypted UDP sub-tunnel per link\\same session, same virtual IP};
+
+  % internet
+  \node[box,text width=2.6cm,minimum height=0.8cm] (inet) at (0,-6.6) {\textbf{Internet}};
+  \draw[darr] (nat.south) -- (inet.north);
+\end{tikzpicture}
+\caption{Client/server architecture (downstream traffic follows the reverse path)}
+\end{figure}
+
+\subsection{File tree}
+The project lives in a single repository: \code{mlv-proto} is shared, while \code{mlv-client} and
+\code{mlv-server} each produce an executable.
+
+\begin{center}
+\begin{minipage}[t]{0.49\linewidth}
+\scriptsize
+\begin{verbatim}
+multilink-vpn/
+|-- Cargo.toml        (workspace)
+|-- crates/
+|   |-- mlv-proto/    (shared)
+|   |   |-- header.rs     header
+|   |   |-- handshake.rs  Noise IK
+|   |   |-- crypto.rs     nonce = sequence
+|   |   |-- replay.rs     anti-replay window
+|   |   |-- reorder.rs    buffer + timeout
+|   |   `-- control.rs    keepalive, probes
+|   |-- mlv-client/
+|   |   |-- main.rs, cli.rs, config.rs
+|   |   |-- daemon.rs     wires the tasks
+|   |   |-- tun/          linux.rs, windows.rs
+|   |   |-- links/        discovery, socket,
+|   |   |                 probe (RTT, loss)
+|   |   |-- scheduler/    earliest, redundant,
+|   |   |                 backup
+|   |   |-- routing/      linux.rs, windows.rs
+|   |   |-- killswitch.rs
+|   |   |-- stats.rs
+|   |   `-- dashboard/    axum + index.html
+\end{verbatim}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}
+\scriptsize
+\begin{verbatim}
+|   `-- mlv-server/
+|       |-- main.rs, cli.rs, config.rs
+|       |-- listener.rs  dispatch to session
+|       |-- session.rs   links, keys, order
+|       |-- scheduler.rs return distribution
+|       |-- tun.rs       server TUN
+|       |-- nat.rs       nftables rule
+|       |-- keys.rs      server/client keys
+|       `-- admin.rs     local socket (CLI)
+|-- config/   client/server.example.toml
+|-- deploy/   Dockerfile, docker-compose.yml,
+|             mlv-server.service, install.sh
+|-- scripts/netem/  link simulations
+|-- docs/     protocol.md, self-hosting.md
+|-- .github/workflows/ci.yml
+`-- README.md, SECURITY.md, LICENSE
+\end{verbatim}
+\end{minipage}
+\end{center}
+
+\subsection{Files on an installed system}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l l L@{}}
+\toprule
+\thead{\textbf{Side}} & \thead{\textbf{Path}} & \thead{\textbf{Contents}}\\
+\midrule
+Client & \code{/etc/mlv/client.toml} & Server address and key, private key, links, mode (mode 600)\\
+Server & \code{/etc/mlv/server.toml} & Listening port, virtual subnet, egress interface\\
+Server & \code{/var/lib/mlv/server.key} & Private key, generated on first start\\
+Server & \code{/var/lib/mlv/clients/<name>.pub} & One key per client; revocation deletes it\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 7
+\section{Communication protocol}
+The MLV protocol is carried in UDP datagrams. Each datagram has a clear-text header followed by the
+encrypted payload. It is defined once in the \code{mlv-proto} crate and published in
+\code{docs/protocol.md}.
+
+\subsection{Header format}
+The header has two parts. The \emph{authenticated} fields (type, session ID, sequence number) are
+passed to the AEAD cipher as associated data: the server can read them to route the packet, but any
+change is detected. The \emph{per-copy} fields (flags, link ID, timestamp) are rewritten for each
+link a datagram is sent on and are not part of the associated data, so a packet sent twice never
+has to be encrypted twice (see Section~5.2). Flags carry only per-copy hints; anything that changes
+how the payload is interpreted is encoded in the type.
+
+With the header (20 bytes), the authentication tag (16), UDP (8) and IPv4 (20), a 1400-byte packet
+becomes 1464 bytes on the link, under the usual 1500-byte MTU; hence the TUN MTU of 1400
+(Section~4). Over an IPv6 link the outer header is 40 bytes and the datagram is 1484 bytes, which
+still fits. Some mobile and PPPoE links have a smaller path MTU: the TUN MTU is therefore
+configurable, and the client lowers it when path MTU discovery on any active link reports a value
+below what is needed.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.36cm,y=0.75cm,
+  f/.style={draw,font=\footnotesize,align=center},
+  aad/.style={fill=mlvaad},
+  cp/.style={fill=white}]
+  % bit ruler
+  \foreach \b in {0,8,16,24} \node[font=\scriptsize,anchor=south] at (\b+0.5,0.05) {\b};
+  \node[font=\scriptsize,anchor=south] at (31.5,0.05) {31};
+  % row 0
+  \draw[f,aad] (0,0) rectangle (8,-1);   \node[font=\footnotesize] at (4,-0.5) {Type};
+  \draw[f,cp]  (8,0) rectangle (16,-1);  \node[font=\footnotesize] at (12,-0.5) {Flags};
+  \draw[f,cp]  (16,0) rectangle (32,-1); \node[font=\footnotesize] at (24,-0.5) {Link ID};
+  % row 1
+  \draw[f,aad] (0,-1) rectangle (32,-2); \node[font=\footnotesize] at (16,-1.5) {Session ID (32 bits)};
+  % rows 2-3
+  \draw[f,aad] (0,-2) rectangle (32,-4);
+  \node[font=\footnotesize,align=center] at (16,-3) {\textbf{Sequence number (64 bits)}\\nonce, anti-replay and reordering};
+  % row 4
+  \draw[f,cp]  (0,-4) rectangle (32,-5); \node[font=\footnotesize] at (16,-4.5) {Send timestamp (32 bits, ms)};
+  % payload
+  \draw[dashed] (0,-5) rectangle (32,-6.6);
+  \node[font=\footnotesize,align=center] at (16,-5.8) {IP packet encrypted with ChaCha20-Poly1305\\+ authentication tag (16 bytes)};
+  % brace
+  \draw[decorate,decoration={brace,amplitude=5pt}] (32.4,0) -- (32.4,-5)
+     node[midway,right=7pt,font=\scriptsize,align=left] {header\\20 bytes};
+  % legend
+  \draw[fill=mlvaad] (0,-7.3) rectangle (1.2,-7.8);
+  \node[anchor=west,font=\scriptsize] at (1.4,-7.55) {authenticated (associated data)};
+  \draw (15,-7.3) rectangle (16.2,-7.8);
+  \node[anchor=west,font=\scriptsize] at (16.4,-7.55) {per-copy, outside the associated data};
+\end{tikzpicture}
+\caption{Structure of an MLV datagram (one row = 32 bits)}
+\end{figure}
+
+\subsection{Message types}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l l L@{}}
+\toprule
+\thead{Message} & \thead{Direction} & \thead{Role}\\
+\midrule
+\code{HANDSHAKE\_INIT} & client $\to$ server & First Noise IK message: ephemeral key, encrypted client identity\\
+\code{HANDSHAKE\_RESP} & server $\to$ client & Noise response; carries the session ID and the virtual IP address\\
+\code{LINK\_ADD} & client $\to$ server & Attaches a new link to an existing session\\
+\code{DATA} & both & Encrypted, numbered IP packet\\
+\code{PROBE} / \code{PROBE\_ACK} & both & Measures a link's RTT and throughput\\
+\code{KEEPALIVE} & both & Sent every 250\,ms on an idle link; 3 missed = link declared lost\\
+\code{LINK\_DOWN} & both & Removes a link from the session (loss or deactivation)\\
+\code{REKEY} & both & Renews the session keys (every hour)\\
+\code{CLOSE} & both & Ends the session and releases the virtual address\\
+\bottomrule
+\end{tabularx}
+\end{center}
+All messages after the handshake share the sending direction's sequence counter, so a nonce is
+never reused across message types.
+
+\Needspace{6cm}
+\subsection{Sequence diagram: setup and transfer}
+Packet \#2 goes over 4G, which is slower, so it arrives after \#3. The server decrypts each packet
+as it arrives, holds \#3 in the reordering buffer until \#2 arrives, then forwards all three packets
+in order.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  part/.style={draw,thick,font=\small\bfseries,minimum width=2.6cm,minimum height=0.6cm},
+  msg/.style={-{Stealth[length=2mm]}},
+  rep/.style={-{Stealth[length=2mm]},dashed},
+  ml/.style={font=\scriptsize,fill=white,inner sep=1pt},
+  note/.style={draw,fill=mlvlight,font=\scriptsize,align=left,inner sep=3pt}]
+  \def\C{0} \def\S{7} \def\I{11.5}
+  \node[part] at (\C,0) {Client};
+  \node[part] at (\S,0) {Server};
+  \node[part] at (\I,0) {Internet};
+  \foreach \x in {\C,\S,\I} \draw[dashed,gray] (\x,-0.3) -- (\x,-11.2);
+
+  \draw[msg] (\C,-0.9) -- node[ml,above]{\code{HANDSHAKE\_INIT} (Wi-Fi)} (\S,-0.9);
+  \draw[rep] (\S,-1.7) -- node[ml,above]{\code{HANDSHAKE\_RESP}: session ID, virtual IP} (\C,-1.7);
+  \draw[msg] (\C,-2.5) -- node[ml,above]{\code{LINK\_ADD} (4G)} (\S,-2.5);
+  \node[note,anchor=north west] at (\C-0.6,-2.8) {create TUN,\\default route};
+
+  \draw[msg] (\C,-4.2) -- node[ml,above]{\code{DATA} \#1 (Wi-Fi)} (\S,-4.2);
+  \draw[msg] (\C,-4.8) -- node[font=\scriptsize,sloped,above,pos=0.3]{\code{DATA} \#2 (4G)} (\S,-6.6);
+  \draw[msg] (\C,-5.6) -- node[font=\scriptsize,sloped,above,pos=0.78]{\code{DATA} \#3 (Wi-Fi)} (\S,-5.9);
+
+  \node[note,anchor=north west] at (\S+0.1,-6.8) {decrypt each packet,\\then reorder 1, 2, 3};
+  \draw[msg] (\S,-8.0) -- node[ml,above]{IP packets (NAT)} (\I,-8.0);
+  \draw[rep] (\I,-8.8) -- node[ml,above]{responses} (\S,-8.8);
+  \draw[rep] (\S,-9.7) -- node[ml,above]{\code{DATA} spread over Wi-Fi and 4G} (\C,-9.7);
+  \node[note,anchor=north west] at (\C-0.6,-10.0) {decrypt, reorder,\\write to the TUN};
+\end{tikzpicture}
+\caption{Sequence diagram of session setup and an aggregated transfer}
+\end{figure}
+
+\subsection{Scheduler and reordering algorithms}
+\begin{minipage}[t]{0.48\linewidth}
+\textbf{Scheduler (sending)}
+\begin{enumerate}
+  \item Read an IP packet from the TUN.
+  \item For each active link $l$, estimate\\ $t_l = \mathrm{RTT}_l/2 + q_l/\mathrm{rate}_l$,\\
+        where $q_l$ is the estimated number of bytes queued on $l$.
+  \item Pick the link with the smallest $t_l$.
+  \item Assign the next sequence number, encrypt, send.
+  \item Add the packet size to $q_l$. Between packets, $q_l$ drains at the link's measured rate:
+        $q_l \leftarrow \max(0,\ q_l - \mathrm{rate}_l\cdot\Delta t)$. Each \code{PROBE\_ACK}
+        updates $\mathrm{RTT}_l$ and $\mathrm{rate}_l$.
+\end{enumerate}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}
+\textbf{Reordering (receiving)}
+\begin{enumerate}
+  \item Decrypt; drop the packet if authentication fails or the anti-replay window has already seen
+        it (this also drops redundant copies).
+  \item If $n$ = expected: deliver it, then deliver the following packets already in the buffer.
+  \item If $n$ > expected: buffer it and start a 50\,ms timer.
+  \item Timer expires: skip the gap (lost packet; TCP will retransmit) and deliver the rest.
+\end{enumerate}
+\end{minipage}
+
+% ================================================================ 8
+\section{Constraints, risks and schedule}
+\textbf{Constraints.} Stable Rust and Cargo; administrator rights on the client (TUN and routes); a
+VPS with a public IP and open UDP, whose bandwidth caps the aggregated throughput.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}L l L@{}}
+\toprule
+\thead{Risk} & \thead{Impact} & \thead{Mitigation}\\
+\midrule
+Rust learning curve & Medium & Synchronous single-link prototype first, tokio afterwards\\
+Packet disorder causing TCP throughput to drop & High & ``Earliest delivery'' scheduler and bounded buffer\\
+Latency gap between links too large & Medium & Exclude a link whose RTT exceeds 3$\times$ the best one\\
+UDP blocked or throttled by the operator & Medium & Configurable port; TCP fallback in v2\\
+Nonce reuse when a packet is sent more than once & High & Encrypt once per sequence number; per-copy fields outside the associated data; property test\\
+Clear-text leak during an outage & High & nftables kill switch set up before the TUN\\
+Routing loop through the TUN & High & Host routes to the server and bound sockets\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Provisional schedule (6 weeks).} The schedule covers version~1 (Linux client); the Windows
+client is planned for version~2.
+
+\begin{center}
+\begin{tikzpicture}[x=1.15cm,y=0.52cm]
+  \def\tasks{{"Single-link prototype (TUN, UDP, NAT)","Encryption, authentication, header","Multi-link, scheduler, reordering","Failover, modes, kill switch","CLI, dashboard, accounts","Performance tests (netem, iperf3)","Documentation, report, demonstration"}}
+  \fill[mlvlight] (-7.2,0.5) rectangle (6,-0.5);
+  \node[anchor=west,font=\small] at (-7.2,0) {Task};
+  \foreach \w in {1,...,6} \node[font=\small] at (\w-0.5,0) {W\w};
+  \draw (-7.2,0.5) -- (6,0.5);
+  \draw (-7.2,-0.5) -- (6,-0.5);
+  \foreach \i/\s/\e in {0/0/1,1/1/2,2/2/4,3/4/5,4/3/5,5/4/6,6/5/6}{
+    \pgfmathsetmacro{\yy}{-1.2-\i}
+    \node[anchor=west,font=\small] at (-7.2,\yy) {\pgfmathparse{\tasks[\i]}\pgfmathresult};
+    \fill[mlvbar] (\s+0.04,\yy+0.36) rectangle (\e-0.04,\yy-0.36);
+  }
+  \draw (-7.2,-7.7) -- (6,-7.7);
+\end{tikzpicture}
+\end{center}
+
+% ================================================================ 9
+\section{Self-hosted open-source edition}
+The client and the server are published as open source: anyone can run their own aggregation server
+on a VPS or a machine at home, without depending on a central service.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L L@{}}
+\toprule
+\thead{Aspect} & \thead{Hosted service} & \thead{Self-hosted edition}\\
+\midrule
+Server operator & The project team & The user themselves\\
+Administrator actor & A separate person & Usually the same person as the User\\
+Accounts and keys & Central account database & Keys generated locally; no account in single-user mode\\
+Server address & Built into the client & Set in \code{client.toml} (address, port, public key)\\
+Updates & Pushed by the team & New binary or new Docker image\\
+Telemetry & Usage statistics possible & None, by design\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Additional requirements}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L l@{}}
+\toprule
+\thead{ID} & \thead{Requirement} & \thead{Priority}\\
+\midrule
+SH-01 & Install the server with one command: \code{docker compose up}, or a single binary + systemd service & Must\\
+SH-02 & Generate the server key pair on first start & Must\\
+SH-03 & Add a client with one command (\code{mlv-server add-client <name>}) that produces a ready \code{client.toml} and a QR code & Must\\
+SH-04 & Require only one open UDP port; document port forwarding behind a home router & Must\\
+SH-05 & Safe defaults: keys only, no exposed admin page, firewall limited to the tunnel port & Must\\
+SH-06 & Several clients per server, each with its own key and revocation & Should\\
+SH-07 & IPv6 support on the server and the links & Should\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Impact on the use cases.} ``Deploy and monitor the server'' becomes a central use case of
+the Administrator, and ``Generate a client configuration'' (SH-03) is added; both appear in
+Figure~1. In single-user mode, one person plays both actors.
+
+\textbf{Open-source deliverables.} Public GitHub repository (README, CONTRIBUTING, SECURITY),
+continuous integration, releases as binaries and as a Docker image, self-hosting guide.
+
+\Needspace{5cm}
+\textbf{Licence (to be chosen).}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L L@{}}
+\toprule
+\thead{Licence} & \thead{Effect} & \thead{Suitable if\ldots}\\
+\midrule
+GPL-3.0 & Any modified version that is distributed must publish its source & All derivatives should stay free\\
+Apache-2.0 & Free reuse, including in closed products; patent clause & Maximum adoption is the goal\\
+MIT & Like Apache-2.0, shorter, no patent clause & The simplest permissive licence is wanted\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 10
+\section{Acceptance criteria and deliverables}
+\textbf{Acceptance criteria.} The project is accepted if:
+\begin{itemize}
+  \item with two links of 20 and 30\,Mbit/s, a single HTTP download reaches at least 40\,Mbit/s;
+  \item a single-flow iperf3 test reaches at least 80\,\% of the sum of the links;
+  \item unplugging a link during a video call does not drop the call;
+  \item no packet leaves in clear text during an outage (checked with Wireshark);
+  \item in redundancy mode, the two copies of a packet carry byte-identical encrypted payloads;
+  \item a revoked key can no longer connect;
+  \item the dashboard shows throughput, RTT and loss per link, refreshed every second.
+\end{itemize}
+
+\textbf{Deliverables.} Client and server source code with automated tests (Git repository);
+protocol specification; server deployment script; installation and user manual; performance test
+report for each mode.
+
+% ================================================================ glossary
+\section*{Glossary}
+\addcontentsline{toc}{section}{Glossary}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+AEAD & Authenticated encryption with associated data: encrypts the payload and also protects selected clear-text header fields\\
+Link aggregation & Using several connections at once for the same flow\\
+Kill switch & Blocks all traffic outside the tunnel when the VPN is down\\
+MTU & Maximum size of a packet on an interface without fragmentation\\
+NAT & Network address translation: traffic leaves with the server's public IP\\
+Noise & Framework of key-exchange protocols used by WireGuard\\
+Nonce & Value that must be unique for each message encrypted under a given key\\
+Reordering & Putting packets that arrived out of order back in the order they were sent\\
+RTT & Round-trip time of a packet on a link\\
+Split tunnelling & Excluding certain applications or addresses from the tunnel\\
+TUN & Virtual network interface that hands IP packets to a program\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ references
+\section*{Preliminary technical references}
+\addcontentsline{toc}{section}{Preliminary technical references}
+\begin{itemize}
+  \item J.\,A.~Donenfeld, \emph{WireGuard: Next Generation Kernel Network Tunnel}:
+        \url{https://www.wireguard.com/papers/wireguard.pdf}
+  \item T.~Perrin, \emph{The Noise Protocol Framework}: \url{https://noiseprotocol.org/noise.html}
+  \item RFC 8439, \emph{ChaCha20 and Poly1305 for IETF Protocols}: \url{https://www.rfc-editor.org/rfc/rfc8439}
+  \item RFC 7748, \emph{Elliptic Curves for Security} (X25519): \url{https://www.rfc-editor.org/rfc/rfc7748}
+  \item RFC 8684, \emph{TCP Extensions for Multipath Operation} (MPTCP): \url{https://www.rfc-editor.org/rfc/rfc8684}
+\end{itemize}
+
+\end{document}
