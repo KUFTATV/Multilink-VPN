@@ -1,40 +1,61 @@
+// mlv-proto: code shared by mlv-client and mlv-server.
+//
+// Both programs use this same library, so they can never disagree about how packets look.
+// For now it only holds a helper that prints packets. In M4 and M5 it gets the real protocol:
+// our header, the reorder buffer, the anti-replay window and the encryption.
+
 use std::net::Ipv4Addr;
 
-/// Returns a one-line summary of an IP packet, for logging.
+/// Returns a one-line summary of a packet for the logs,
+/// e.g. "IPv4 10.8.0.2 -> 10.8.0.1  ICMP  84 bytes".
+///
+/// A packet starts with a "header": a few bytes at fixed positions saying who sent it,
+/// who it is for and what kind of data it carries. We read just the parts we need.
 pub fn describe_packet(pkt: &[u8]) -> String {
+    // Nothing to read in an empty packet.
     if pkt.is_empty() {
         return "empty packet".to_string();
     }
+    // The first 4 bits of byte 0 hold the IP version (4 or 6).
+    // ">> 4" shifts the byte right by 4 bits, leaving just those 4 bits.
     match pkt[0] >> 4 {
+        // IPv4. Its header is at least 20 bytes long, and we read up to byte 19,
+        // so we only take this branch if the packet is long enough ("if pkt.len() >= 20").
+        // Shorter packets fall through to the last branch instead of crashing.
         4 if pkt.len() >= 20 => {
-            //match guard for out of bound protection(min length ipv4=20)
+            // Byte 9 says what is inside the packet: a "protocol" number.
             let proto = match pkt[9] {
-                1 => "ICMP",
-                6 => "TCP",
-                17 => "UDP",
+                1 => "ICMP", // control messages, e.g. ping
+                6 => "TCP",  // reliable streams, e.g. web pages
+                17 => "UDP", // simple messages, e.g. DNS name lookups
                 _ => "other",
             };
+            // Bytes 12-15: the sender's address. Bytes 16-19: the receiver's address.
             let src = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
             let dst = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
             format!("IPv4 {src} -> {dst}  {proto}  {} bytes", pkt.len())
         }
-        6 => format!("IPv6  {} bytes", pkt.len()), //would just print the length of an ipv6
-        v => format!("unknown IP version {v}, {} bytes", pkt.len()), //length of an unknown version along with the unknown message
+        // IPv6 has a different header layout; we only print its length.
+        6 => format!("IPv6  {} bytes", pkt.len()),
+        // Anything else is not a packet we understand (or an IPv4 packet that is too short).
+        v => format!("unknown IP version {v}, {} bytes", pkt.len()),
     }
 }
 
+// Unit tests: small checks that `cargo test` runs. This block is only compiled for tests.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Build a fake 20-byte IPv4 ping packet by hand, from 10.8.0.2 to 10.8.0.1,
+    // and check that describe_packet reads every field correctly.
     #[test]
-    //pretty much just testing with a virtual network on ICMP and an ipv4
     fn describes_ipv4_icmp() {
         let mut pkt = [0u8; 20];
-        pkt[0] = 0x45; // version 4, header length 5 words
-        pkt[9] = 1; // ICMP
-        pkt[12..16].copy_from_slice(&[10, 8, 0, 2]);
-        pkt[16..20].copy_from_slice(&[10, 8, 0, 1]);
+        pkt[0] = 0x45; // version 4, header length 5 x 4 = 20 bytes
+        pkt[9] = 1; // protocol 1 = ICMP
+        pkt[12..16].copy_from_slice(&[10, 8, 0, 2]); // sender
+        pkt[16..20].copy_from_slice(&[10, 8, 0, 1]); // receiver
         assert_eq!(
             describe_packet(&pkt),
             "IPv4 10.8.0.2 -> 10.8.0.1  ICMP  20 bytes"
