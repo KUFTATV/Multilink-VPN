@@ -73,3 +73,40 @@ showed up first.
 | `#[test]` | a hand-written `test_*()` function | Marks a function as a unit test; `cargo test` finds and runs it. | M1 |
 | `#[cfg(test)] mod tests` | `#ifdef TEST` | Code compiled only when running tests. | M1 |
 | `assert_eq!(a, b)` | `assert(a == b)` | Fails the test and prints both values if they differ. | M1 |
+
+## Async and tokio
+
+| Rust term | C equivalent | One-line explanation | First seen |
+|-----------|--------------|----------------------|------------|
+| async (the idea) | an `epoll` event loop with callbacks | Many waits share a few threads: work pauses while waiting and resumes when its data arrives. | M3 |
+| `async fn` | none | A function that can pause at each `.await`; calling it doesn't run it, it returns a future. | M3 |
+| future | a saved state struct for a callback | A paused piece of work holding its local variables; it runs only when awaited or spawned. | M3 |
+| `.await` | `epoll_wait` + resuming the right handler | "Pause here until the result is ready" (doesn't pause if it already is); never blocks the thread. | M3 |
+| runtime (tokio) | the event loop + a thread pool | Keeps the list of tasks, asks Linux which sockets/cards have data (epoll), resumes the right task. | M3 |
+| task | a lightweight thread | One independent piece of async work scheduled by tokio; far cheaper than an OS thread. | M3 |
+| `#[tokio::main]` | `main` that starts the event loop | Starts the tokio runtime, then runs `async fn main` inside it. | M3 |
+| `tokio::spawn(fut)` | `pthread_create` | Hands a future to tokio as a new task, which starts running; returns a `JoinHandle`. | M3 |
+| `JoinHandle` | `pthread_t` for `pthread_join` | A ticket for a spawned task; awaiting it gives `Ok(result)`, or `Err` if the task panicked. | M3 |
+| `'static` rule for tasks | not freeing what a thread still uses | A task may outlive its creator, so it must own its data (e.g. an `Arc` clone), not borrow it. | M3 |
+| `tokio::select!` | `select()` / `poll()` on several fds | Waits on several futures at once and runs the branch of the first one that is ready. | M3 |
+| blocking inside async (mistake) | a slow call inside an event-loop callback | A blocking call (std socket, `thread::sleep`) freezes the whole thread and every task on it. | M3 |
+| `tokio::net::UdpSocket` | non-blocking UDP socket on epoll | UDP socket whose `send`/`recv` are awaited instead of blocking. | M3 |
+| `io::Error::other(e)` | none | Wraps any other error type into an `io::Error`. | M3 |
+
+## Language extras
+
+| Rust term | C equivalent | One-line explanation | First seen |
+|-----------|--------------|----------------------|------------|
+| attribute `#[...]` | `__attribute__((...))`, `#pragma` | An instruction to the compiler about the item right below it. | M1 |
+| panic | `abort()` with a message | The program (or task) hit an unrecoverable error, e.g. `.expect` on `None`, and stops. | M1 |
+
+## Cargo
+
+| Rust term | C equivalent | One-line explanation | First seen |
+|-----------|--------------|----------------------|------------|
+| `Cargo.toml` | Makefile + list of libraries | Describes a crate: its name, settings and dependencies. | M1 |
+| workspace | a top-level Makefile building sub-projects | Several crates built together, sharing one `Cargo.lock` and one `target/` folder. | M1 |
+| dependency | linking a library (`-lfoo`) | A library crate your crate uses; Cargo downloads and builds it for you. | M1 |
+| feature | `#ifdef` build options of a library | Optional part of a library, switched on in `Cargo.toml` (e.g. tokio's `net`). | M3 |
+| `[workspace.dependencies]` + `x.workspace = true` | one shared `config.mk` | Declare a library's version and features once; each crate opts in. | M3 |
+| `Cargo.lock` | pinned library versions | Records the exact version of every library so every build uses the same ones; never edited by hand. | M3 |

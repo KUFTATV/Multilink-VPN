@@ -1,9 +1,13 @@
 [package]
 name = "mlv-client"
+# These three come from [workspace.package] in the top-level Cargo.toml.
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+# Libraries this program uses. Versions and options are set once in the top-level
+# Cargo.toml ([workspace.dependencies]); "workspace = true" means "use that setting".
 [dependencies]
 mlv-proto.workspace = true
-tun-rs = "2.8.18"
+tokio.workspace = true
+tun-rs.workspace = true

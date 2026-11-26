@@ -1,11 +1,32 @@
+# The workspace: one project made of several crates (packages) that are built together.
+# - mlv-proto:  shared library (protocol code used by both programs)
+# - mlv-client: the program that runs on your PC
+# - mlv-server: the program that runs on the VPN server
 [workspace]
 resolver = "3"
+# Every folder inside crates/ is part of the workspace.
 members = ["crates/*"]
 
+# Settings shared by all crates, so we write them only once.
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
+# Libraries used by the crates, with their versions and options, declared once here.
+# A crate opts in with e.g. `tokio.workspace = true`, so client and server can never end up
+# on different versions of the same library.
 [workspace.dependencies]
 mlv-proto = { path = "crates/mlv-proto" }
+
+# tokio: runs "async" code. Instead of one thread per thing we wait for, many small tasks
+# share a few threads, and tokio wakes each task up when what it waits for is ready.
+# We only switch on the parts we use (each "feature" is an optional part of the library):
+# - rt-multi-thread: the engine that runs tasks, spread over all CPU cores
+# - macros:          #[tokio::main] (starts the engine) and select! (wait for several things)
+# - net:             async network sockets (UdpSocket)
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"] }
+
+# tun-rs: creates the pretend network card (TUN device) "mlv0".
+# The "async" feature adds AsyncDevice, a version of the card that works with tokio.
+tun-rs = { version = "2.8.18", features = ["async"] }
