@@ -471,7 +471,7 @@ multilink-vpn/
 \end{center}
 
 \subsection{Prototype files and their roles}
-The tree above is the target for the full product. The prototype (milestones M1--M5) uses a smaller
+The tree above is the target for the full product. The prototype (milestones M1--M6) uses a smaller
 set of files, listed below. The scheduler lives in \code{mlv-proto} rather than in the client,
 because the server uses the same algorithm for traffic going back to the client.
 
@@ -495,16 +495,17 @@ because the server uses the same algorithm for traffic going back to the client.
 \code{src/replay.rs} & Anti-replay window: a 4096-bit bitmap of recently accepted sequence numbers, so a recorded message sent again is dropped.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-client} (runs on the user's PC)}}\\
-\code{src/main.rs} & Does the handshake with the server, creates the TUN interface \code{mlv0} (10.8.0.2) and runs the client tasks: TUN $\rightarrow$ scheduler $\rightarrow$ links, one receiver and one prober per link, reorder buffer $\rightarrow$ TUN, statistics.\\
+\code{src/main.rs} & Does the handshake with the server, creates the TUN interface \code{mlv0} (10.8.0.2) and runs the client tasks: TUN $\rightarrow$ scheduler $\rightarrow$ links, one receiver and one prober per link, reorder buffer $\rightarrow$ TUN, a link monitor (link down after 750\,ms of silence, back up when answers return, new handshake if every link is silent for 3\,s), statistics.\\
 \code{src/links.rs} & Reads the \code{card=rate} arguments and opens one UDP socket per link, bound to its network card so each link's traffic really leaves through that card.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-server} (runs on the VPS)}}\\
-\code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.1), listens on UDP port 51820, accepts handshakes only from allowed client keys, decrypts and checks every message, learns the client's session and the address of each of its links, answers probes, reorders incoming traffic and spreads return traffic over the links with its own scheduler.\\
+\code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.1), listens on UDP port 51820, accepts handshakes only from allowed client keys, decrypts and checks every message, learns the client's session and the address of each of its links, answers probes, reorders incoming traffic, spreads return traffic over the links with its own scheduler and stops using a link that has gone silent.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{scripts/}}}\\
+\code{server-setup.sh} & Deployable part: sets up and starts the server on a fresh Ubuntu VPS in one command (packages, Rust, release build, server key, firewall, NAT, server).\\
 \code{nat.sh} & Deployable part: turns on IP forwarding and NAT (nftables) on the server, so tunnel traffic reaches the Internet with the server's address.\\
 \code{netns.sh} & Simulation only: builds the test network on one computer (client and server namespaces, two links slowed down with netem, an Internet connection for the server).\\
-\code{sandbox-test.sh} & Automatic test without root rights: runs the real programs and scripts in a private sandbox and checks pings, a 20\,MB download, NAT, the split across links, the speed gain, that the traffic is unreadable on the cable, that replays are dropped and that unknown keys are refused.\\
+\code{sandbox-test.sh} & Automatic test without root rights: runs the real programs and scripts in a private sandbox and checks pings, a 20\,MB download, NAT, the split across links, the speed gain, that the traffic is unreadable on the cable, that replays are dropped, that unknown keys are refused, that a ping survives a link failure and that the client reconnects after a server restart.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{docs/}}}\\
 \code{multilink-vpn-spec.tex} & This specification (source of the PDF).\\

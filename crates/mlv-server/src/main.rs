@@ -1,5 +1,5 @@
-// mlv-server: the VPN program that runs on the server (the VPS), milestone M5: several links
-// per client, one client at a time, encrypted.
+// mlv-server: the VPN program that runs on the server (the VPS), milestone M6: several links
+// per client, one client at a time, encrypted, with failover.
 //
 // It is the mirror image of mlv-client:
 // 1. It creates its own pretend network card "mlv0" (a TUN device) with the tunnel
@@ -19,6 +19,10 @@
 //    whose public key is in our --allow list; the handshake creates the session and its two
 //    secret keys. Every later message must be encrypted with that session's key and not be a
 //    replay, or it is dropped. So nobody else can use the server or read the traffic.
+// 6. Failover: the client's probes arrive on every link every 100 ms. Every 250 ms we check each
+//    link: if nothing came in on it for 750 ms (3 checks), or the client says it hears nothing
+//    from us on it, the link is "down" and the scheduler stops using it. When messages come in
+//    again, it is "up" again. The other links carry everything in the meantime.
 //
 // Usage:
 //   mlv-server genkey <file>
@@ -46,7 +50,7 @@ use std::time::{Duration, Instant};
 use mlv_proto::control::{Probe, ProbeAck};
 use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
 use mlv_proto::handshake::{Incoming, KeyPair, parse_key, random_session_id, to_hex};
-use mlv_proto::header::{HEADER_LEN, Header, MsgType};
+use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType};
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
 use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
@@ -73,6 +77,12 @@ const DEFAULT_RATE_MBIT: f64 = 1.0;
 /// How often the statistics line is printed.
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How often we check whether each link is still alive (the spec's keepalive interval).
+const CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// A link that brought no message for this long (3 missed keepalives) is taken out of use.
+const LINK_TIMEOUT: Duration = Duration::from_millis(750);
+
 /// Room for one received message: a header plus the largest packet, with spare room.
 const RECV_BUF: usize = 2048;
 
@@ -88,6 +98,10 @@ struct Session {
     replay: ReplayWindow,
     /// The client's address on each link, by link ID. None = no message seen on that link yet.
     link_addrs: Vec<Option<SocketAddr>>,
+    /// When the last valid message arrived on each link (for failover).
+    last_heard: Vec<Instant>,
+    /// Whether the client hears us on each link (false if its last probe had FLAG_NOT_HEARING).
+    client_hears: Vec<bool>,
     /// Our scheduler for traffic going back to the client.
     scheduler: Scheduler,
     /// The next sequence number for our messages to this client (one counter for every
@@ -103,6 +117,8 @@ impl Session {
             recv_cipher,
             replay: ReplayWindow::new(),
             link_addrs: Vec::new(),
+            last_heard: Vec::new(),
+            client_hears: Vec::new(),
             scheduler: Scheduler::new(),
             next_seq: 0,
         }
@@ -116,7 +132,10 @@ impl Session {
             let new_id = self.scheduler.add_link(DEFAULT_RATE_MBIT, now);
             self.scheduler.set_up(new_id, false);
             self.link_addrs.push(None);
+            self.last_heard.push(now);
+            self.client_hears.push(true);
         }
+        self.last_heard[link_id as usize] = now;
         let known = &mut self.link_addrs[link_id as usize];
         if *known != Some(from) {
             println!(
@@ -125,6 +144,29 @@ impl Session {
             );
             *known = Some(from);
             self.scheduler.set_up(link_id, true);
+        }
+    }
+
+    /// Failover check, run every CHECK_INTERVAL: a link is usable if a message arrived on it
+    /// recently and the client still hears us on it. Prints a line whenever a link changes.
+    fn check_links(&mut self, now: Instant) {
+        for id in 0..self.link_addrs.len() {
+            if self.link_addrs[id].is_none() {
+                continue; // never seen: stays down
+            }
+            let silent = now.saturating_duration_since(self.last_heard[id]) > LINK_TIMEOUT;
+            let alive = !silent && self.client_hears[id];
+            let was_up = self.scheduler.link(id as u16).is_some_and(|l| l.up);
+            if alive != was_up {
+                self.scheduler.set_up(id as u16, alive);
+                if alive {
+                    println!("server: link {id} is back up");
+                } else if silent {
+                    println!("server: link {id} is down (nothing received for 750 ms)");
+                } else {
+                    println!("server: link {id} is down (the client hears nothing on it)");
+                }
+            }
         }
     }
 
@@ -238,6 +280,7 @@ async fn main() -> io::Result<()> {
     tasks.spawn(reorder_to_tun(Arc::clone(&dev), from_net));
     tasks.spawn(tun_to_links(dev, Arc::clone(&shared)));
     tasks.spawn(print_stats(Arc::clone(&shared)));
+    tasks.spawn(link_monitor(Arc::clone(&shared)));
 
     // Stop the program as soon as any task stops (each one only stops if something broke).
     match tasks.join_next().await {
@@ -389,6 +432,9 @@ async fn net_receiver(
             };
             let mut probe_answer = None;
             if let Some(probe) = probe {
+                // The client tells us whether it hears us on this link (failover).
+                session.client_hears[header.link_id as usize] =
+                    header.flags & FLAG_NOT_HEARING == 0;
                 let rate_mbit = f64::from(probe.rate_kbit) / 1000.0;
                 if rate_mbit > 0.0 {
                     session.scheduler.set_rate(header.link_id, rate_mbit);
@@ -514,10 +560,11 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
                 if let Some(state) = session.scheduler.link(id) {
                     let _ = write!(
                         line,
-                        "  [link {id}] rtt {:.1} ms, rate {:.0} Mbit/s, sent {:.1} MB",
+                        "  [link {id}] rtt {:.1} ms, rate {:.0} Mbit/s, sent {:.1} MB{}",
                         state.rtt.as_secs_f64() * 1000.0,
                         state.rate * 8.0 / 1_000_000.0,
-                        state.bytes_sent as f64 / 1_000_000.0
+                        state.bytes_sent as f64 / 1_000_000.0,
+                        if state.up { "" } else { " (down)" }
                     );
                 }
             }
@@ -528,5 +575,16 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
             shared.rejected.load(Ordering::Relaxed)
         );
         println!("{line}");
+    }
+}
+
+/// Every CHECK_INTERVAL, takes silent links out of use and puts recovered ones back (failover).
+async fn link_monitor(shared: Arc<Shared>) -> io::Result<()> {
+    let mut ticker = time::interval(CHECK_INTERVAL);
+    loop {
+        ticker.tick().await;
+        if let Some(session) = shared.session.lock().unwrap().as_mut() {
+            session.check_links(Instant::now());
+        }
     }
 }

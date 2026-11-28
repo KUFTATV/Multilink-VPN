@@ -18,10 +18,13 @@
 #   7. the server really sent the download over both links            (traffic was split)
 #   8. a ping's contents can't be read on the cable                   (encryption works)
 #   9. a recorded message sent again is dropped by the server         (anti-replay works)
+#  10. a ping keeps going while link A dies                           (failover works)
+#  11. link A is taken back into use when it comes back               (links are re-added)
+#  12. after a server restart, the client reconnects by itself        (reconnect works)
 #   Then the same download with the client using one link at a time:
-#  10. two links are faster than the fastest single link              (aggregation helps)
-#  11. two links reach at least 80% of the two single speeds added up (the spec's target)
-#  12. a client whose key isn't allowed gets no answer                (authentication works)
+#  13. two links are faster than the fastest single link              (aggregation helps)
+#  14. two links reach at least 80% of the two single speeds added up (the spec's target)
+#  15. a client whose key isn't allowed gets no answer                (authentication works)
 #
 # The real Internet can't be reached from the sandbox (that would need root on WSL itself),
 # so a small web server plays "the Internet" at 10.98.0.1, where WSL normally is.
@@ -198,8 +201,13 @@ head -c 20M /dev/urandom > "$WORK/test.bin"
 python3 -u -m http.server 8000 --bind 10.98.0.1 -d "$WORK" > "$WORK/web.log" 2>&1 &
 wait_for "$WORK/web.log" "Serving HTTP" || { fail "web server start"; exit 1; }
 
-ip netns exec mlv-server ./target/$PROFILE/mlv-server "$SERVER_ADDR" \
-  --key "$WORK/server.key" --allow "$CLIENT_PUB" > "$WORK/server.log" 2>&1 &
+# start_server: starts the server in the background (its log is added to server.log).
+start_server() {
+  ip netns exec mlv-server ./target/$PROFILE/mlv-server "$SERVER_ADDR" \
+    --key "$WORK/server.key" --allow "$CLIENT_PUB" >> "$WORK/server.log" 2>&1 &
+  SERVER_PID=$!
+}
+start_server
 wait_for "$WORK/server.log" "listening on" || { fail "server start"; exit 1; }
 
 # --- Step 3: both links -----------------------------------------------------------------
@@ -282,6 +290,57 @@ if [ -s "$WORK/data.bin" ] && [ "${REJECTED_AFTER:-0}" -gt "${REJECTED_BEFORE:-0
   pass "a recorded message sent again is dropped (server rejected ${REJECTED_BEFORE} -> ${REJECTED_AFTER})"
 else
   fail "a recorded message sent again is dropped (rejected '${REJECTED_BEFORE}' -> '${REJECTED_AFTER}')"
+fi
+
+# Failover: "kill" cable A in both directions with netem's "loss 100%" (every packet is lost,
+# like a Wi-Fi that drops out), while pinging 5 times a second for 5 seconds. Without failover,
+# every ping sent over link A would be lost from then on; with it, only those in the first
+# ~750 ms (before the link is declared down) are lost.
+set_cable_a() { # set_cable_a "<extra netem options>"
+  ip netns exec mlv-client tc qdisc change dev veth-cli root netem rate 50mbit delay 5ms limit 200 $1
+  ip netns exec mlv-server tc qdisc change dev veth-srv root netem rate 50mbit delay 5ms limit 200 $1
+}
+ip netns exec mlv-client ping -c 25 -i 0.2 -W 2 10.8.0.1 > "$WORK/ping4.log" 2>&1 &
+PING_PID=$!
+sleep 1
+set_cable_a "loss 100%"
+sleep 2
+DOWN_SEEN=no
+grep -q 'link 0 (veth-cli) is down' "$WORK/client-both.log" &&
+  grep -q 'link 0 is down' "$WORK/server.log" && DOWN_SEEN=yes
+set_cable_a ""
+wait "$PING_PID"
+RECEIVED="$(sed -n 's/.* \([0-9]*\) received.*/\1/p' "$WORK/ping4.log")"
+if [ "$DOWN_SEEN" = yes ] && [ "${RECEIVED:-0}" -ge 18 ]; then
+  pass "a ping keeps going while link A dies ($RECEIVED of 25 replies; both sides took link 0 out)"
+else
+  fail "a ping keeps going while link A dies ($RECEIVED of 25 replies, link down seen: $DOWN_SEEN)"
+fi
+
+# Cable A works again: both sides must notice and use it again.
+sleep 1.5
+if grep -q 'link 0 (veth-cli) is back up' "$WORK/client-both.log" &&
+  grep -q 'link 0 is back up' "$WORK/server.log" &&
+  ip netns exec mlv-client ping -c 3 -W 2 10.8.0.1 > /dev/null 2>&1; then
+  pass "link A is taken back into use when it comes back"
+else
+  fail "link A is taken back into use when it comes back (see $WORK/client-both.log)"
+fi
+
+# Server restart: the new server knows nothing of the old session. The client must notice
+# (3 s without answers), do a new handshake, and the tunnel must work again.
+kill "$SERVER_PID" 2>/dev/null
+wait "$SERVER_PID" 2>/dev/null
+start_server
+RECONNECTED=no
+for _ in $(seq 100); do # up to 10 seconds
+  grep -q 'reconnected' "$WORK/client-both.log" && RECONNECTED=yes && break
+  sleep 0.1
+done
+if [ "$RECONNECTED" = yes ] && ip netns exec mlv-client ping -c 3 -W 2 10.8.0.1 > /dev/null 2>&1; then
+  pass "after a server restart, the client reconnects by itself"
+else
+  fail "after a server restart, the client reconnects by itself (see $WORK/client-both.log)"
 fi
 
 # --- Step 4: one link at a time, to compare speeds --------------------------------------

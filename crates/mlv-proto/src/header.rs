@@ -21,7 +21,7 @@
 //        +-----------------------------------+
 //
 // - type:       what the message is (an IP packet, a probe, a handshake...), see MsgType.
-// - flags:      small per-copy hints; unused for now (always 0).
+// - flags:      small per-copy hints, one bit each (see FLAG_NOT_HEARING).
 // - link ID:    which link (cable / Internet connection) this copy was sent on.
 // - session ID: which client this belongs to; a new number each time the client starts.
 // - sequence:   1, 2, 3...: one counter per direction, shared by every message type.
@@ -36,6 +36,12 @@ use std::fmt;
 
 /// Every header is exactly this many bytes long.
 pub const HEADER_LEN: usize = 20;
+
+/// Flag bit set on a client's probe when the client has heard nothing from the server on that
+/// link for a while (M6). A link can break in one direction only; this tells the server to stop
+/// sending on it too. The flags byte isn't protected by the tag (see crypto.rs), so someone on the
+/// path could set it, but such a person could just as well drop the link's packets.
+pub const FLAG_NOT_HEARING: u8 = 0x01;
 
 /// The kinds of message. `#[repr(u8)]` stores each one as the number written after `=`,
 /// which is the value of the "type" byte on the wire.

@@ -180,6 +180,19 @@ showed up first.
 | `time::timeout(d, work)` | `poll()` with a timeout | Waits for `work` at most `d`; gives `Err` if the time ran out. | M5 |
 | `[profile.dev] opt-level` | `gcc -O1` | How much the compiler optimizes a build; `[profile.dev.package."*"]` sets it for libraries only. | M5 |
 
+## Failover (M6)
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| `bool::then_some(x)` | `cond ? x : NULL` | Gives `Some(x)` if the bool is true, `None` if false. | M6 |
+| `vec![x; n]` | `for (i = 0; i < n; i++) a[i] = x;` | A `Vec` of `n` copies of `x`. | M6 |
+| `iter().copied().max()` | a loop keeping the largest value | The largest item of a list (`None` if the list is empty). | M6 |
+| `Sender::try_send` | a non-blocking write | Puts a message in a channel only if there's room right now; never waits. | M6 |
+| flags / bit mask (`flags & FLAG_X != 0`) | `if (flags & FLAG_X)` | One bit of a byte used as a yes/no field. | M6 |
+| failover | | When a link stops working, its traffic moves to the remaining links. | M6 |
+| keepalive | | Small regular messages that prove a link still works; silence = link down. | M6 |
+| `trap '...' EXIT` (bash) | `atexit()` | Runs a command when the script ends, normally or not (here: NAT off). | M6 |
+
 ## Security terms (M5)
 
 | Term | C equivalent | One-line explanation | First seen |

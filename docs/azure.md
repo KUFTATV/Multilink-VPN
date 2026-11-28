@@ -28,7 +28,7 @@ shared over USB (4G). Commands that start with `sudo` need root on that machine.
 Azure's own "IP forwarding" setting on the network card is **not** needed. The VM forwards tunnel traffic
 with NAT, so everything it sends out carries its own address.
 
-## 2. Copy the code to the VM and build it
+## 2. Copy the code to the VM
 
 From WSL, in the repository folder:
 
@@ -41,58 +41,66 @@ ssh azureuser@<AZURE-IP>
 On the VM:
 
 ```bash
-mkdir multilink-vpn && tar -xzf mlv.tgz -C multilink-vpn && cd multilink-vpn
-sudo apt update && sudo apt install -y build-essential nftables
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-. ~/.cargo/env
-cargo build --release
+mkdir -p multilink-vpn && tar -xzf mlv.tgz -C multilink-vpn && cd multilink-vpn
 ```
 
-`--release` builds fully optimized programs. They encrypt much faster than a debug build.
-
-## 3. Make the keys and swap the public keys
-
-On the VM:
+## 3. Set up the server with one script (on the VM)
 
 ```bash
-./target/release/mlv-server genkey server.key
+scripts/server-setup.sh
 ```
-Expected: `saved the private key in server.key` and `public key: <64 hex characters>`.
-This is **SERVER-PUB**.
 
-On the PC, after building the client there (see step 5):
+The first run does everything that doesn't need the client yet:
+- installs build-essential, nftables and curl;
+- installs Rust (rustup);
+- builds the release programs, which takes a few minutes the first time;
+- makes the server's key pair in `~/mlv-server.key`.
+
+It ends with:
+```
+Server public key (give it to the client with --server-key):
+  <SERVER-PUB>
+
+Now make the client's key on the PC (mlv-client genkey client.key) and run:
+  scripts/server-setup.sh <client-public-key>
+```
+
+On the PC, make the client's key pair (see step 5 for building the client):
 
 ```bash
 ./target/release/mlv-client genkey client.key
 ```
-This prints **CLIENT-PUB**.
-
-Only public keys are copied between the machines. The `.key` files stay where they were made.
+This prints **CLIENT-PUB**. Only public keys are copied between the machines: the `.key` files stay
+where they were made.
 
 ## 4. Start the server (on the VM)
 
 ```bash
-ip route show default
-```
-The card after `dev` is the VM's Internet card, normally `eth0`.
-
-```bash
-sudo scripts/nat.sh up eth0
-sudo ./target/release/mlv-server --key server.key --allow <CLIENT-PUB>
+scripts/server-setup.sh <CLIENT-PUB>
 ```
 
-Expected output:
+The script remembers the client key (`~/mlv-allowed-clients`), switches NAT on for the VM's Internet card,
+opens UDP 51820 in `ufw` if that firewall is on, and runs the server. Expected end of its output:
 ```
+=== 7/7 server
+Server public key: <SERVER-PUB>
+Allowed clients:   1
+Client command:    sudo ./target/release/mlv-client <AZURE-IP>:51820 --key client.key --server-key <SERVER-PUB> <card>=<rate> ...
+Ctrl+C stops the server.
+
 server: TUN mlv0 = 10.8.0.1, listening on 0.0.0.0:51820
 server: public key <SERVER-PUB>, 1 allowed client(s)
 ```
 
-Leave it running. When the client connects, these lines appear:
+Leave it running. When the client connects:
 ```
 server: new encrypted session 4a9f2459 for client a15aa3c5...
 server: link 0 of session 4a9f2459 is <your Wi-Fi's public IP>:<port>
 server: link 1 of session 4a9f2459 is <your 4G public IP>:<port>
 ```
+
+Next time, `scripts/server-setup.sh` without arguments starts the server again with the remembered key.
+Ctrl+C stops the server and switches NAT off.
 
 ## 5. The client PC
 
@@ -156,6 +164,10 @@ so only programs that open many connections (Steam, speed tests) gain from it.
 2. **Link 1 alone:** the same with only `usb0=15`.
 3. **Both links:** the same with both. On the VM, the `server:` statistics line shows the download leaving
    on both links ("sent ... MB" growing on link 0 and link 1).
+4. **Failover (M6):** run `ping 1.1.1.1` and unplug the phone, or switch Wi-Fi off. After about 1 second the
+   client prints `link 1 (usb0) is down` and the pings carry on over the other link. Plug it back in and the
+   client prints `is back up`. If the card disappears completely (USB unplugged), restart the client once it's
+   back, because its socket was tied to the old card.
 
 Azure charges for data leaving the VM beyond the monthly free amount (100 GB at the time of writing).
 `--max-time 30` keeps each test small.
@@ -163,7 +175,7 @@ Azure charges for data leaving the VM beyond the monthly free amount (100 GB at 
 ## 7. When you're done
 
 - **Client:** Ctrl+C. The `mlv0` card and its route disappear on their own.
-- **VM:** Ctrl+C the server, then `sudo scripts/nat.sh down`.
+- **VM:** Ctrl+C the script. It stops the server and switches NAT off.
 - **Azure portal:** **Stop** the VM (it must say "Stopped (deallocated)"), so it doesn't use your credit.
   Its public IP may change at the next start, unless it's a static IP.
 
@@ -179,5 +191,5 @@ Azure charges for data leaving the VM beyond the monthly free amount (100 GB at 
 
 Known limits of the prototype:
 - **One client at a time:** a new handshake replaces the current session.
-- **Server restart:** if the server restarts, restart the client too (automatic reconnection comes in M6).
+- **Server restart:** handled. The client notices 3 seconds without answers and does a new handshake.
 - **Linux only:** the client runs only on Linux. Windows programs on another PC don't go through it.

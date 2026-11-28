@@ -1,4 +1,5 @@
-// mlv-client: the VPN program that runs on your PC (milestone M5: several links, encrypted).
+// mlv-client: the VPN program that runs on your PC (milestone M6: several links, encrypted,
+// with failover).
 //
 // How it works, in short:
 // 1. It creates a pretend network card called "mlv0" (a TUN device). Linux treats it like a
@@ -14,6 +15,12 @@
 // 5. Before all that, a handshake with the server (mlv-proto/src/handshake.rs) proves to each
 //    side who the other is and gives us two secret keys. From then on every message is
 //    encrypted and protected against changes (crypto.rs) and against replays (replay.rs).
+// 6. Failover: every 250 ms we check each link. If no answer came back on it for 750 ms
+//    (3 missed checks), the link is "down": the scheduler stops using it and our probes on it
+//    tell the server "I hear nothing from you here", so the server stops using it too. Probes
+//    keep going on a down link; when answers come back, it is "up" again. If *every* link has
+//    been silent for 3 seconds (e.g. the server restarted and forgot our session), we do a new
+//    handshake.
 //
 // Usage:
 //   mlv-client genkey <file>
@@ -40,6 +47,7 @@
 //   - link_receiver:   one per link: messages from the server -> reorder task
 //   - prober:          one per link: sends a probe every 100 ms
 //   - reorder_to_tun:  puts messages back in order -> mlv0
+//   - link_monitor:    every 250 ms: takes dead links out, puts recovered ones back, reconnects
 //   - print_stats:     prints what each link is doing every 2 seconds
 
 mod links;
@@ -50,14 +58,13 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mlv_proto::control::{Probe, ProbeAck};
 use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
-use mlv_proto::handshake::{Initiator, KeyPair, SessionKeys, parse_key, to_hex};
-use mlv_proto::header::{HEADER_LEN, Header, MsgType};
+use mlv_proto::handshake::{Initiator, KeyPair, parse_key, to_hex};
+use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType};
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
 use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
@@ -79,6 +86,12 @@ const RECV_BUF: usize = 2048;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How many handshake attempts before giving up (each one on the next link).
 const HANDSHAKE_TRIES: usize = 5;
+/// How often we check whether each link is still alive (the spec's keepalive interval).
+const CHECK_INTERVAL: Duration = Duration::from_millis(250);
+/// A link that brought no message for this long (3 missed keepalives) is taken out of use.
+const LINK_TIMEOUT: Duration = Duration::from_millis(750);
+/// If no link at all brought a message for this long, we do a new handshake.
+const RECONNECT_AFTER: Duration = Duration::from_secs(3);
 
 /// One link: its settings from the command line and its socket.
 struct Link {
@@ -86,45 +99,72 @@ struct Link {
     sock: UdpSocket,
 }
 
-/// What all tasks share. It is created once and handed to every task inside an Arc.
-struct Shared {
+/// What one handshake gave us. A new handshake (after the server restarted) replaces it.
+struct Session {
     /// Identifies our session; chosen by the server during the handshake.
-    session_id: u32,
+    id: u32,
     /// Encrypts what we send (key for client -> server).
     send_cipher: Cipher,
     /// Decrypts what we receive (key for server -> client).
     recv_cipher: Cipher,
-    /// The sequence numbers already received, to refuse replays. Shared by the receivers of
-    /// all links, since a replay could come in on any of them.
-    replay: Mutex<ReplayWindow>,
+    /// The sequence numbers already received, to refuse replays.
+    replay: ReplayWindow,
+    /// The next sequence number: one counter for every message we send, whatever its type and
+    /// link (see header.rs). It starts at 0 for each session, which is safe because every
+    /// session has new keys, so a (key, nonce) pair is still never used twice.
+    next_seq: u64,
+}
+
+/// What all tasks share. It is created once and handed to every task inside an Arc.
+struct Shared {
+    /// Our key pair and the server's public key, for the handshakes.
+    me: KeyPair,
+    server_key: [u8; KEY_LEN],
+    /// The current session; None until the first handshake succeeds. Behind a Mutex ("mutual
+    /// exclusion" lock) because several tasks use it: the lock makes sure only one of them uses
+    /// it at a time.
+    session: Mutex<Option<Session>>,
     /// The moment the client started: our clock's zero for timestamps.
     start: Instant,
-    /// The next sequence number. One counter for every message we send, whatever its type
-    /// and link (see header.rs). It is "atomic" so several tasks can take numbers at the same
-    /// time without two of them ever getting the same one.
-    next_seq: AtomicU64,
-    /// The scheduler, behind a Mutex ("mutual exclusion" lock): several tasks use it, and the
-    /// lock makes sure only one of them changes it at a time.
+    /// The scheduler, behind its own Mutex.
     scheduler: Mutex<Scheduler>,
     /// The links, in link-ID order (link 0 first).
     links: Vec<Link>,
+    /// When a valid message from the server last arrived on each link (for failover).
+    last_heard: Mutex<Vec<Instant>>,
 }
 
 impl Shared {
-    /// Builds the header for our next message: takes the next sequence number and stamps the
-    /// current time.
-    fn next_header(&self, msg_type: MsgType, link_id: u16) -> Header {
-        Header {
+    /// Builds our next message: takes the next sequence number, stamps the time and encrypts
+    /// `payload` (once for this sequence number). None if there is no session yet.
+    fn seal(&self, msg_type: MsgType, link_id: u16, flags: u8, payload: &[u8]) -> Option<Vec<u8>> {
+        let mut guard = self.session.lock().unwrap();
+        let session = guard.as_mut()?;
+        let header = Header {
             msg_type,
-            flags: 0,
+            flags,
             link_id,
-            session_id: self.session_id,
-            // fetch_add(1) returns the current value and adds 1, in a single step.
-            seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
+            session_id: session.id,
+            seq: session.next_seq,
             // Milliseconds since we started. `as u32` keeps the low 32 bits: the value wraps
             // around after 49 days, which is fine for a timestamp used to measure delays.
             timestamp_ms: self.start.elapsed().as_millis() as u32,
+        };
+        session.next_seq += 1;
+        Some(session.send_cipher.seal(&header, payload))
+    }
+
+    /// Checks and decrypts a received message. None if it isn't for our session, is a replay,
+    /// or fails decryption. In this order: 1. already seen? 2. decrypt and check
+    /// the tag. 3. only then record it as seen (a forged message must never use up a number).
+    fn open(&self, header: &Header, encrypted: &[u8]) -> Option<Vec<u8>> {
+        let mut guard = self.session.lock().unwrap();
+        let session = guard.as_mut().filter(|s| s.id == header.session_id)?;
+        if !session.replay.check(header.seq) {
+            return None; // a replay, or too old
         }
+        let payload = session.recv_cipher.open(header, encrypted)?;
+        session.replay.mark(header.seq).then_some(payload)
     }
 
     /// Microseconds since the client started (used by probes).
@@ -132,6 +172,18 @@ impl Shared {
         self.start.elapsed().as_micros() as u64
     }
 }
+
+/// What the link receivers pass to the reorder task.
+enum Inbound {
+    /// A new session began (reconnect): the server counts from 0 again, so start afresh.
+    NewSession,
+    /// One message with its sequence number (Some(packet) for data, None for control).
+    Message(u64, Slot),
+}
+
+/// A HANDSHAKE_RESP received by a link receiver, passed on to whoever is doing the handshake:
+/// (session ID from its header, its payload).
+type HandshakeResp = (u32, Vec<u8>);
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
@@ -198,24 +250,43 @@ async fn main() -> io::Result<()> {
         links.push(Link { config, sock });
     }
 
-    // --- Handshake: prove who we are and get the session keys ---
-    let (session_id, keys) = handshake(&links, &me, &server_key).await?;
-
+    let link_count = links.len();
     let shared = Arc::new(Shared {
-        session_id,
-        send_cipher: Cipher::new(&keys.send),
-        recv_cipher: Cipher::new(&keys.recv),
-        replay: Mutex::new(ReplayWindow::new()),
+        me,
+        server_key,
+        session: Mutex::new(None),
         start: now,
-        next_seq: AtomicU64::new(0),
         scheduler: Mutex::new(scheduler),
         links,
+        last_heard: Mutex::new(vec![now; link_count]),
     });
 
+    // --- Start the link receivers first: they also bring us the handshake answer ---
+    // A channel is a queue between tasks: the link receivers put received messages in at one
+    // end (`to_reorder`), the reorder task takes them out at the other (`from_links`).
+    // 1024 is how many messages may wait in it; if it is full, senders wait for room.
+    let (to_reorder, from_links) = mpsc::channel::<Inbound>(1024);
+    // A second, small channel for handshake answers.
+    let (to_handshake, mut from_receivers) = mpsc::channel::<HandshakeResp>(8);
+
+    // A JoinSet holds any number of tasks, so we can wait for "whichever finishes first".
+    let mut tasks = JoinSet::new();
+    for id in 0..link_count as u16 {
+        tasks.spawn(link_receiver(
+            Arc::clone(&shared),
+            id,
+            to_reorder.clone(),
+            to_handshake.clone(),
+        ));
+    }
+
+    // --- Handshake: prove who we are and get the session keys ---
+    let session = handshake(&shared, &mut from_receivers).await?;
     println!(
         "client: TUN mlv0 = 10.8.0.2, server {server}, encrypted session {:08x}",
-        shared.session_id
+        session.id
     );
+    *shared.session.lock().unwrap() = Some(session);
     for (id, link) in shared.links.iter().enumerate() {
         println!(
             "client: link {id} = {} ({} Mbit/s)",
@@ -223,20 +294,17 @@ async fn main() -> io::Result<()> {
         );
     }
 
-    // --- Start the tasks ---
-    // A channel is a queue between tasks: the link receivers put received messages in at one
-    // end (`to_reorder`), the reorder task takes them out at the other (`from_links`).
-    // 1024 is how many messages may wait in it; if it is full, senders wait for room.
-    let (to_reorder, from_links) = mpsc::channel::<(u64, Slot)>(1024);
-
-    // A JoinSet holds any number of tasks, so we can wait for "whichever finishes first".
-    let mut tasks = JoinSet::new();
+    // --- Start the other tasks ---
     tasks.spawn(tun_to_links(Arc::clone(&dev), Arc::clone(&shared)));
-    for id in 0..shared.links.len() as u16 {
-        tasks.spawn(link_receiver(Arc::clone(&shared), id, to_reorder.clone()));
+    for id in 0..link_count as u16 {
         tasks.spawn(prober(Arc::clone(&shared), id));
     }
     tasks.spawn(reorder_to_tun(dev, from_links));
+    tasks.spawn(link_monitor(
+        Arc::clone(&shared),
+        from_receivers,
+        to_reorder,
+    ));
     tasks.spawn(print_stats(Arc::clone(&shared)));
 
     // Every task loops forever; if one stops, something is broken, so stop the program.
@@ -271,17 +339,16 @@ fn genkey(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Does the handshake with the server: sends HANDSHAKE_INIT and waits for HANDSHAKE_RESP.
-/// Each attempt uses the next link, so one broken link doesn't stop us from connecting.
-/// Gives up after HANDSHAKE_TRIES attempts without an answer.
+/// Does the handshake with the server: sends HANDSHAKE_INIT and waits for HANDSHAKE_RESP
+/// (which a link receiver passes to us through `responses`). Each attempt uses the next link,
+/// so one broken link doesn't stop us from connecting. Gives up after HANDSHAKE_TRIES attempts.
 async fn handshake(
-    links: &[Link],
-    me: &KeyPair,
-    server_key: &[u8; KEY_LEN],
-) -> io::Result<(u32, SessionKeys)> {
+    shared: &Shared,
+    responses: &mut mpsc::Receiver<HandshakeResp>,
+) -> io::Result<Session> {
     for attempt in 0..HANDSHAKE_TRIES {
-        let link_id = attempt % links.len();
-        let link = &links[link_id];
+        let link_id = attempt % shared.links.len();
+        let link = &shared.links[link_id];
 
         // Our clock, in milliseconds since 1970: the server refuses an INIT that isn't newer
         // than the last one it accepted from us (so a recorded INIT can't be replayed).
@@ -290,7 +357,7 @@ async fn handshake(
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let (initiator, init) =
-            Initiator::start(me, server_key, now_ms).map_err(io::Error::other)?;
+            Initiator::start(&shared.me, &shared.server_key, now_ms).map_err(io::Error::other)?;
 
         // Handshake messages have session ID 0 and sequence 0 (there is no session yet).
         let header = Header {
@@ -311,10 +378,20 @@ async fn handshake(
 
         // Wait up to HANDSHAKE_TIMEOUT for the answer. time::timeout(limit, work) gives up on
         // `work` when the limit is reached and returns Err in that case.
-        let answer = time::timeout(HANDSHAKE_TIMEOUT, wait_for_resp(link)).await;
-        if let Ok((session_id, resp)) = answer {
+        if let Ok(Some((session_id, resp))) =
+            time::timeout(HANDSHAKE_TIMEOUT, responses.recv()).await
+        {
+            // An answer to an older attempt can't finish this one; then we just try again.
             match initiator.finish(&resp) {
-                Ok((_, keys)) => return Ok((session_id, keys)),
+                Ok((_, keys)) => {
+                    return Ok(Session {
+                        id: session_id,
+                        send_cipher: Cipher::new(&keys.send),
+                        recv_cipher: Cipher::new(&keys.recv),
+                        replay: ReplayWindow::new(),
+                        next_seq: 0,
+                    });
+                }
                 Err(e) => eprintln!("client: bad handshake answer: {e}"),
             }
         }
@@ -323,26 +400,6 @@ async fn handshake(
         "no handshake answer from the server: is it running, is --server-key right, \
          and is this PC's public key in the server's --allow list?",
     ))
-}
-
-/// Receives on one link until a HANDSHAKE_RESP arrives; returns its session ID and payload.
-async fn wait_for_resp(link: &Link) -> (u32, Vec<u8>) {
-    let mut buf = [0u8; RECV_BUF];
-    loop {
-        let n = match link.sock.recv(&mut buf).await {
-            Ok(n) => n,
-            Err(_) => {
-                // E.g. "connection refused" while the server isn't running: try again shortly.
-                time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-        };
-        if let Ok(header) = Header::decode(&buf[..n])
-            && header.msg_type == MsgType::HandshakeResp
-        {
-            return (header.session_id, buf[HEADER_LEN..n].to_vec());
-        }
-    }
 }
 
 /// Outgoing direction: packets Linux sends into mlv0 -> header + encryption -> the link chosen
@@ -363,12 +420,13 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
             continue; // no usable link: drop the packet (TCP will re-send it)
         };
 
-        let header = shared.next_header(MsgType::Data, link_id);
         // Encrypt once for this sequence number (header + encrypted packet + tag).
-        let msg = shared.send_cipher.seal(&header, &packet[..n]);
+        let Some(msg) = shared.seal(MsgType::Data, link_id, 0, &packet[..n]) else {
+            continue; // not connected right now (reconnecting): drop the packet
+        };
         let link = &shared.links[link_id as usize];
         if let Err(e) = link.sock.send(&msg).await {
-            // One link failing shouldn't stop the others (M6 will take failed links out).
+            // One link failing shouldn't stop the others (link_monitor takes it out of use).
             eprintln!(
                 "client: link {link_id} ({}): send failed: {e}",
                 link.config.card
@@ -378,11 +436,13 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
 }
 
 /// Incoming direction, one task per link: messages from the server -> the reorder task.
-/// Probe answers are used right away to measure the link's RTT.
+/// Probe answers are used right away to measure the link's RTT; handshake answers go to the
+/// handshake through `to_handshake`.
 async fn link_receiver(
     shared: Arc<Shared>,
     id: u16,
-    to_reorder: mpsc::Sender<(u64, Slot)>,
+    to_reorder: mpsc::Sender<Inbound>,
+    to_handshake: mpsc::Sender<HandshakeResp>,
 ) -> io::Result<()> {
     let link = &shared.links[id as usize];
     let mut buf = [0u8; RECV_BUF];
@@ -401,24 +461,20 @@ async fn link_receiver(
             }
         };
 
-        // Ignore anything that isn't a valid message for our session.
         let Ok(header) = Header::decode(&buf[..n]) else {
+            continue; // not one of our messages
+        };
+        if header.msg_type == MsgType::HandshakeResp {
+            // try_send: if nobody is waiting for an answer (the channel is full), drop it.
+            let _ = to_handshake.try_send((header.session_id, buf[HEADER_LEN..n].to_vec()));
+            continue;
+        }
+        // Ignore anything that isn't a valid message for our session.
+        let Some(payload) = shared.open(&header, &buf[HEADER_LEN..n]) else {
             continue;
         };
-        if header.session_id != shared.session_id {
-            continue;
-        }
-        // In this order: 1. already seen? 2. decrypt and check the tag.
-        // 3. only then record it as seen (a forged message must never use up a number).
-        if !shared.replay.lock().unwrap().check(header.seq) {
-            continue; // a replay, or too old
-        }
-        let Some(payload) = shared.recv_cipher.open(&header, &buf[HEADER_LEN..n]) else {
-            continue; // changed on the way, or not made with our session key
-        };
-        if !shared.replay.lock().unwrap().mark(header.seq) {
-            continue; // another copy got here first
-        }
+        // A valid message proves this link works (for failover).
+        shared.last_heard.lock().unwrap()[id as usize] = Instant::now();
 
         let slot = match header.msg_type {
             // A packet for Linux: it goes through the reorder buffer.
@@ -437,7 +493,11 @@ async fn link_receiver(
         };
 
         // send() only fails if the reorder task has stopped; then there is nothing left to do.
-        if to_reorder.send((header.seq, slot)).await.is_err() {
+        if to_reorder
+            .send(Inbound::Message(header.seq, slot))
+            .await
+            .is_err()
+        {
             return Ok(());
         }
     }
@@ -453,11 +513,12 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
     loop {
         ticker.tick().await;
 
-        let rtt_us = {
+        let (rtt_us, up) = {
             let scheduler = shared.scheduler.lock().unwrap();
             match scheduler.link(id) {
-                Some(state) if state.rtt_measured => state.rtt.as_micros() as u32,
-                _ => 0, // not measured yet
+                Some(state) if state.rtt_measured => (state.rtt.as_micros() as u32, state.up),
+                Some(state) => (0, state.up), // RTT not measured yet
+                None => (0, false),
             }
         };
         let probe = Probe {
@@ -466,17 +527,20 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
             rate_kbit: (link.config.rate_mbit * 1000.0) as u32,
         };
 
-        let header = shared.next_header(MsgType::Probe, id);
-        let msg = shared.send_cipher.seal(&header, &probe.encode());
+        // On a link that is down, tell the server we hear nothing from it there.
+        let flags = if up { 0 } else { FLAG_NOT_HEARING };
         // A lost or failed probe doesn't matter: the next one comes 100 ms later.
-        let _ = link.sock.send(&msg).await;
+        // (Probes keep going on a down link: their answers are how we notice it's back.)
+        if let Some(msg) = shared.seal(MsgType::Probe, id, flags, &probe.encode()) {
+            let _ = link.sock.send(&msg).await;
+        }
     }
 }
 
 /// Takes messages from all links, puts them back in order, and hands the packets to Linux.
 async fn reorder_to_tun(
     dev: Arc<AsyncDevice>,
-    mut from_links: mpsc::Receiver<(u64, Slot)>,
+    mut from_links: mpsc::Receiver<Inbound>,
 ) -> io::Result<()> {
     let mut reorder = ReorderBuffer::new(REORDER_TIMEOUT);
     loop {
@@ -489,7 +553,12 @@ async fn reorder_to_tun(
         // Wait for whichever comes first: a new message, or the gap's deadline.
         let ready = tokio::select! {
             received = from_links.recv() => match received {
-                Some((seq, slot)) => reorder.push(seq, slot, Instant::now()),
+                Some(Inbound::NewSession) => {
+                    // The server counts its messages from 0 again in the new session.
+                    reorder = ReorderBuffer::new(REORDER_TIMEOUT);
+                    Vec::new()
+                }
+                Some(Inbound::Message(seq, slot)) => reorder.push(seq, slot, Instant::now()),
                 None => return Ok(()), // every link receiver has stopped
             },
             _ = time::sleep_until(time::Instant::from_std(deadline)) => {
@@ -518,14 +587,75 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
                     // write! adds formatted text to a String (like format!, but appending).
                     let _ = write!(
                         line,
-                        "  [{}] rtt {:.1} ms, sent {:.1} MB",
+                        "  [{}] rtt {:.1} ms, sent {:.1} MB{}",
                         link.config.card,
                         state.rtt.as_secs_f64() * 1000.0,
-                        state.bytes_sent as f64 / 1_000_000.0
+                        state.bytes_sent as f64 / 1_000_000.0,
+                        if state.up { "" } else { " (down)" }
                     );
                 }
             }
         }
         println!("{line}");
+    }
+}
+
+/// Every CHECK_INTERVAL (250 ms): takes links that went silent out of use, puts links that
+/// came back into use again, and does a new handshake if every link has gone silent.
+async fn link_monitor(
+    shared: Arc<Shared>,
+    mut responses: mpsc::Receiver<HandshakeResp>,
+    to_reorder: mpsc::Sender<Inbound>,
+) -> io::Result<()> {
+    let mut ticker = time::interval(CHECK_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let now = Instant::now();
+
+        // 1. Each link: up if a valid message arrived within LINK_TIMEOUT, down otherwise.
+        let newest = {
+            let heard = shared.last_heard.lock().unwrap();
+            let mut scheduler = shared.scheduler.lock().unwrap();
+            for (id, link) in shared.links.iter().enumerate() {
+                let alive = now.saturating_duration_since(heard[id]) <= LINK_TIMEOUT;
+                let was_up = scheduler.link(id as u16).is_some_and(|l| l.up);
+                if alive != was_up {
+                    scheduler.set_up(id as u16, alive);
+                    if alive {
+                        println!("client: link {id} ({}) is back up", link.config.card);
+                    } else {
+                        println!(
+                            "client: link {id} ({}) is down (no answer for 750 ms)",
+                            link.config.card
+                        );
+                    }
+                }
+            }
+            // The most recent moment we heard from the server on any link.
+            heard.iter().copied().max().unwrap_or(now)
+        };
+
+        // 2. Nothing from the server on any link for a while: its session is probably gone
+        //    (restart), so do a new handshake. Keep trying until it works.
+        if now.saturating_duration_since(newest) > RECONNECT_AFTER {
+            println!("client: no answer from the server on any link: reconnecting");
+            let session = loop {
+                match handshake(&shared, &mut responses).await {
+                    Ok(session) => break session,
+                    Err(e) => eprintln!("client: {e}"),
+                }
+            };
+            println!("client: reconnected, encrypted session {:08x}", session.id);
+            // Tell the reorder task first, so no message of the new session arrives before it
+            // has started afresh. Then switch to the new session.
+            if to_reorder.send(Inbound::NewSession).await.is_err() {
+                return Ok(());
+            }
+            *shared.session.lock().unwrap() = Some(session);
+            let mut heard = shared.last_heard.lock().unwrap();
+            for t in heard.iter_mut() {
+                *t = Instant::now(); // give every link a fresh chance
+            }
+        }
     }
 }
