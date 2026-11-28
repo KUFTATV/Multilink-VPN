@@ -252,11 +252,12 @@ async fn main() -> io::Result<()> {
 
     // --- Create the pretend network card "mlv0" with the server's tunnel address ---
     // "/24": every 10.8.0.x address, including the client's 10.8.0.2, is reached through it.
+    // Same MTU as the client (TUN_MTU = 1216), so every message fits in 1280 bytes on any link.
     let dev = Arc::new(
         DeviceBuilder::new()
             .name("mlv0")
             .ipv4("10.8.0.1", 24, None)
-            .mtu(1400)
+            .mtu(mlv_proto::TUN_MTU)
             .build_async()?,
     );
 

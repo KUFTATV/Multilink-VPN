@@ -185,7 +185,7 @@ Azure charges for data leaving the VM beyond the monthly free amount (100 GB at 
 |---|---|
 | `no handshake answer from the server` | NSG rule for UDP 51820 missing, server not running, wrong `--server-key`, or the PC's key isn't in `--allow`. The server prints `refused handshake ... is not allowed` in the last case. |
 | Handshake works, but a link never shows up on the server | That card has no default route (`ip route show default`), or its network blocks UDP. |
-| `ping 10.8.0.1` works but big downloads stall | Packet size (MTU) too big for one of the links (some 4G networks). The tunnel's MTU is fixed at 1400 for now. |
+| `ping 10.8.0.1` works but big downloads or HTTPS hang | Packet size too big for one of the links. The tunnel keeps every message at 1280 bytes, which every network should carry. Check a link's limit with `ping -M do -s 1252 <AZURE-IP>` (1252 + 28 = 1280). |
 | Both links slower than the best one alone | Rates on the command line much higher than the real speeds: measure again and lower them. |
 | Server's `rejected` count rising | Messages that failed decryption or were replays. A few are normal after a client restart. |
 

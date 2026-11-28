@@ -32,7 +32,7 @@
 //   (two links: card veth-cli at 50 Mbit/s and card veth-cli2 at 20 Mbit/s)
 //
 // Terms used below:
-// - Packet: one chunk of network data (at most 1400 bytes here) with a sender and a receiver
+// - Packet: one chunk of network data (at most 1216 bytes here) with a sender and a receiver
 //   address at the start, like an envelope.
 // - UDP: a simple way to send a message to another computer. It's fast, but it doesn't check
 //   that the message arrived. That's fine: the programs inside the tunnel (e.g. TCP for web
@@ -228,13 +228,14 @@ async fn main() -> io::Result<()> {
     // --- Create the pretend network card "mlv0" (same settings as before) ---
     // - address 10.8.0.2 is the PC's address inside the tunnel;
     // - "/24" means every 10.8.0.x address is reached through this card;
-    // - MTU 1400 is the biggest packet Linux may send into it, so that our 20-byte header
-    //   (plus UDP and IP headers) still fits in the usual 1500 bytes on each link.
+    // - MTU 1216 (TUN_MTU) is the biggest packet Linux may send into it, so that our whole
+    //   message (packet + our header + tag + UDP and IP headers) fits in 1280 bytes on any link
+    //   (see mlv-proto/src/lib.rs).
     let dev = Arc::new(
         DeviceBuilder::new()
             .name("mlv0")
             .ipv4("10.8.0.2", 24, None)
-            .mtu(1400)
+            .mtu(mlv_proto::TUN_MTU)
             .build_async()?,
     );
 

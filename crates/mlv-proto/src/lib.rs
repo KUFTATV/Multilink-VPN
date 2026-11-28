@@ -22,6 +22,25 @@ pub mod scheduler;
 
 use std::net::Ipv4Addr;
 
+use crypto::TAG_LEN;
+use header::HEADER_LEN;
+
+/// The most bytes one of our messages may take on a link, counting the IP and UDP headers Linux
+/// adds around it. 1280 is the smallest packet size every network must carry in one piece
+/// (it's the minimum for IPv6). Bigger messages would be split into pieces ("fragments") on links
+/// with a smaller limit, and many networks drop such pieces: WSL's network, for example, carries
+/// at most 1280 bytes, and some 4G networks are below 1500 too.
+pub const MAX_WIRE_LEN: usize = 1280;
+
+/// Bytes Linux puts around each of our messages: an IPv4 header (20) and a UDP header (8).
+pub const IP_UDP_LEN: usize = 28;
+
+/// The MTU ("maximum transmission unit") of the mlv0 cards: the biggest packet Linux may send into
+/// the tunnel. It's what's left of MAX_WIRE_LEN after IP + UDP, our header and the encryption tag:
+/// 1280 - 28 - 20 - 16 = 1216 bytes. Programs then make their packets small enough on their own
+/// (TCP, for example, announces a matching maximum segment size to the other side).
+pub const TUN_MTU: u16 = (MAX_WIRE_LEN - IP_UDP_LEN - HEADER_LEN - TAG_LEN) as u16;
+
 /// Returns a one-line summary of a packet for the logs,
 /// e.g. "IPv4 10.8.0.2 -> 10.8.0.1  ICMP  84 bytes".
 ///
@@ -65,6 +84,15 @@ mod tests {
 
     // Build a fake 20-byte IPv4 ping packet by hand, from 10.8.0.2 to 10.8.0.1,
     // and check that describe_packet reads every field correctly.
+    #[test]
+    fn a_full_message_fits_in_1280_bytes() {
+        assert_eq!(TUN_MTU, 1216);
+        assert_eq!(
+            IP_UDP_LEN + HEADER_LEN + TUN_MTU as usize + TAG_LEN,
+            MAX_WIRE_LEN
+        );
+    }
+
     #[test]
     fn describes_ipv4_icmp() {
         let mut pkt = [0u8; 20];
