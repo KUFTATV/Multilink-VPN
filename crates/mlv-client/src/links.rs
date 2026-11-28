@@ -49,6 +49,17 @@ pub fn parse_link(arg: &str) -> Result<LinkConfig, String> {
     })
 }
 
+/// The kernel's number for network card `card` ("interface index"), or None if there is no card
+/// with that name right now. A card that is removed and comes back (a phone unplugged and plugged
+/// in again) gets a new number, which is how `link_keeper` notices it must re-open the link.
+pub fn card_index(card: &str) -> Option<u32> {
+    std::fs::read_to_string(format!("/sys/class/net/{card}/ifindex"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// Opens a UDP socket that only sends and receives through network card `card`, and
 /// "connects" it to the server (so send() always goes to the server).
 pub fn open_link_socket(card: &str, server: SocketAddr) -> io::Result<UdpSocket> {
@@ -71,6 +82,12 @@ pub fn open_link_socket(card: &str, server: SocketAddr) -> io::Result<UdpSocket>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_index_of_a_missing_card_is_none() {
+        assert_eq!(card_index("no-such-card-0"), None);
+        assert!(card_index("lo").is_some()); // every Linux machine has "lo"
+    }
 
     #[test]
     fn parses_card_and_rate() {

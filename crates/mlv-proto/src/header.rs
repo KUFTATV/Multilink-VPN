@@ -113,12 +113,15 @@ impl fmt::Display for HeaderError {
 // Marks HeaderError as a proper error type, so it works with the rest of Rust's error handling.
 impl std::error::Error for HeaderError {}
 
-/// Changes the link ID inside an already-built (and encrypted) message. The link ID is a
-/// per-copy field, outside the encryption's protected data (crypto.rs), so this doesn't break the
-/// tag: it is how a message is re-sent on another link without encrypting it again.
-pub fn set_link_id(msg: &mut [u8], link_id: u16) {
+/// Changes the per-copy fields inside an already-built (and encrypted) message: the link ID and
+/// the send timestamp. Both are outside the encryption's protected data (crypto.rs), so this
+/// doesn't break the tag: it is how a message is re-sent on another link, as a fresh copy, without
+/// encrypting it again. (Without a fresh timestamp, the receiver would count the whole wait for
+/// the repair as "queue" on the copy's link, and wrongly slow that link down.)
+pub fn set_copy_fields(msg: &mut [u8], link_id: u16, timestamp_ms: u32) {
     if msg.len() >= HEADER_LEN {
         msg[2..4].copy_from_slice(&link_id.to_be_bytes());
+        msg[16..20].copy_from_slice(&timestamp_ms.to_be_bytes());
     }
 }
 
@@ -200,14 +203,15 @@ mod tests {
     }
 
     #[test]
-    fn set_link_id_changes_only_the_link_id() {
+    fn set_copy_fields_changes_only_link_id_and_timestamp() {
         let mut bytes = example().encode().to_vec();
-        set_link_id(&mut bytes, 7);
+        set_copy_fields(&mut bytes, 7, 5000);
         let header = Header::decode(&bytes).unwrap();
         assert_eq!(
             header,
             Header {
                 link_id: 7,
+                timestamp_ms: 5000,
                 ..example()
             }
         );

@@ -49,12 +49,25 @@ pub const WIRE_OVERHEAD: usize = 28;
 /// tunnel's entrance (see the top of this file). It should be below the links' own buffers.
 pub const MAX_QUEUE: Duration = Duration::from_millis(30);
 
-/// Rate adaptation (see `adapt`): above this measured queue, the link is getting more than it can
-/// carry, so its rate goes down. It is above MAX_QUEUE: when our rate is right, the real queue is
-/// at most the MAX_QUEUE we allow, so only a wrong (too high) rate pushes it past this.
-pub const QUEUE_HIGH: Duration = Duration::from_millis(50);
-/// Below this measured queue, the link could take more: its rate goes up (up to its ceiling).
-pub const QUEUE_LOW: Duration = Duration::from_millis(15);
+/// Rate adaptation (see `adapt`) compares the measured queue with the queue we *think* the link
+/// has (queued / rate). If the measured one is more than QUEUE_BEHIND longer, the link carries
+/// less than we believe: its rate goes down (halved if more than QUEUE_FAR_BEHIND longer, e.g. a
+/// wrong command-line rate). If it is within QUEUE_KEEPS_UP, the link keeps up: the rate goes up
+/// again (up to its ceiling). In between, nothing changes.
+///
+/// The thresholds must be above a link's normal delay variation ("jitter"). A real 4G upload
+/// measured 10-40 ms of "queue" at any rate, even at 1.6 Mbit/s (the phone may only send when the
+/// base station gives it a turn): with a 20 ms threshold that cut a 49 Mbit/s upload down to
+/// 1.4 Mbit/s, step by step. Real congestion builds 100 ms and more, so it is still caught.
+pub const QUEUE_BEHIND: Duration = Duration::from_millis(50);
+pub const QUEUE_FAR_BEHIND: Duration = Duration::from_millis(100);
+pub const QUEUE_KEEPS_UP: Duration = Duration::from_millis(25);
+const DECREASE_FAST: f64 = 0.5;
+
+/// The rate only goes up when the link is really in use (at least this much queued as far as we
+/// know): only then does "it keeps up" show that it could carry more. An idle link proves nothing,
+/// and raising its rate anyway made it climb back too high after every slow-down.
+pub const LOADED: Duration = Duration::from_millis(5);
 /// How much the rate goes down (x 0.85) or up (x 1.05) per report (one report every 100 ms).
 const DECREASE: f64 = 0.85;
 const INCREASE: f64 = 1.05;
@@ -69,6 +82,8 @@ pub struct LinkState {
     pub rate: f64,
     /// The most it can ever carry: the rate from the command line (bytes per second).
     pub max_rate: f64,
+    /// The previous queue report for this link (to see whether the queue grows or drains).
+    last_measured: Duration,
     /// Smallest round-trip time measured so far (see `rtt_sample`).
     pub rtt: Duration,
     /// Whether any RTT has been measured yet.
@@ -104,6 +119,7 @@ impl Scheduler {
         self.links.push(LinkState {
             rate: mbit_to_bytes_per_sec(rate_mbit),
             max_rate: mbit_to_bytes_per_sec(rate_mbit),
+            last_measured: Duration::ZERO,
             rtt: DEFAULT_RTT,
             rtt_measured: false,
             queued: 0.0,
@@ -152,14 +168,28 @@ impl Scheduler {
         }
     }
 
-    /// Rate adaptation, called with each measured queue report for link `id`: a long queue
-    /// means we send faster than the link carries right now (go down), a short one means it
-    /// could take more (go up, never past the ceiling).
-    pub fn adapt(&mut self, id: u16, queue: Duration) {
+    /// Rate adaptation, called with each measured queue report for link `id`: if the real queue
+    /// is much longer than the one we expect, we send faster than the link carries right now (go
+    /// down); if it is about what we expect, the link keeps up (go up, never past the ceiling).
+    ///
+    /// A slow-down happens only while the queue is still growing. A deep buffer (4G) takes a
+    /// while to empty after we slow down, and every report during that time still shows a long
+    /// queue: reacting to each of them cut a 49 Mbit/s 4G upload down to the minimum rate. While
+    /// the queue shrinks, the last slow-down is working, so we wait.
+    pub fn adapt(&mut self, id: u16, measured: Duration, now: Instant) {
         if let Some(link) = self.links.get_mut(id as usize) {
-            if queue > QUEUE_HIGH {
+            link.drain(now);
+            let expected = link.queued / link.rate; // seconds
+            let behind = measured.as_secs_f64() - expected;
+            let growing = measured >= link.last_measured;
+            link.last_measured = measured;
+            if !growing && behind > QUEUE_BEHIND.as_secs_f64() {
+                // still too long, but draining: give the last slow-down time to work
+            } else if behind > QUEUE_FAR_BEHIND.as_secs_f64() {
+                link.rate = (link.rate * DECREASE_FAST).max(MIN_RATE);
+            } else if behind > QUEUE_BEHIND.as_secs_f64() {
                 link.rate = (link.rate * DECREASE).max(MIN_RATE);
-            } else if queue < QUEUE_LOW {
+            } else if behind < QUEUE_KEEPS_UP.as_secs_f64() && expected >= LOADED.as_secs_f64() {
                 link.rate = (link.rate * INCREASE).min(link.max_rate);
             }
         }
@@ -191,21 +221,34 @@ impl Scheduler {
     /// the packet was sent on it. Returns None if no link is up, or if even the best link has
     /// more than MAX_QUEUE waiting: then the caller drops the packet (see the top of the file).
     pub fn choose(&mut self, len: usize, now: Instant) -> Option<u16> {
-        self.pick(len, now, true)
+        self.pick(len, now, true, None)
     }
 
     /// For a repair or a control message: like `choose`, but never refused because of the queue
     /// limit (a repair is holding up everything behind it, so it must go out at once).
     pub fn choose_unlimited(&mut self, len: usize, now: Instant) -> Option<u16> {
-        self.pick(len, now, false)
+        self.pick(len, now, false, None)
     }
 
-    fn pick(&mut self, len: usize, now: Instant, limit: bool) -> Option<u16> {
+    /// For a repair copy: like `choose_unlimited`, but avoids link `avoid` if any other link is
+    /// up (the link that already lost the message twice is probably failing).
+    pub fn choose_avoiding(&mut self, len: usize, now: Instant, avoid: Option<u16>) -> Option<u16> {
+        self.pick(len, now, false, avoid)
+    }
+
+    fn pick(&mut self, len: usize, now: Instant, limit: bool, avoid: Option<u16>) -> Option<u16> {
+        // Only avoid a link if another one is available.
+        let avoid = avoid.filter(|&a| {
+            self.links
+                .iter()
+                .enumerate()
+                .any(|(id, l)| l.up && id as u16 != a)
+        });
         let mut best: Option<(u16, f64)> = None;
         for (id, link) in self.links.iter_mut().enumerate() {
             link.drain(now);
-            if !link.up {
-                continue; // never send on a link that is down
+            if !link.up || Some(id as u16) == avoid {
+                continue; // never send on a link that is down (or the one to avoid)
             }
             // Estimated arrival time in seconds: RTT/2 + queued/rate.
             let arrival = link.rtt.as_secs_f64() / 2.0 + link.queued / link.rate;
@@ -322,18 +365,80 @@ mod tests {
     }
 
     #[test]
+    fn choose_avoiding_uses_another_link_when_there_is_one() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        assert_eq!(s.choose_avoiding(100, t, Some(0)), Some(1));
+        s.set_up(1, false);
+        // No other link: the avoided one is used anyway.
+        assert_eq!(s.choose_avoiding(100, t, Some(0)), Some(0));
+    }
+
+    #[test]
     fn rate_goes_down_on_long_queues_and_back_up_to_the_ceiling() {
         let t = Instant::now();
         let mut s = two_links(t);
         let ceiling = s.link(0).unwrap().max_rate;
-        s.adapt(0, ms(80)); // queue too long
+        // Nothing queued as far as we know, but the receiver measured 80 ms: too fast.
+        s.adapt(0, ms(80), t);
         assert_eq!(s.link(0).unwrap().rate, ceiling * 0.85);
-        s.adapt(0, ms(30)); // in between: no change
+        s.adapt(0, ms(35), t); // 35 ms more than expected: in between, no change
         assert_eq!(s.link(0).unwrap().rate, ceiling * 0.85);
+        // While the link is busy (more than LOADED queued) and keeps up: back up...
         for _ in 0..20 {
-            s.adapt(0, ms(5)); // short queue: back up...
+            s.choose_unlimited(50_000, t);
+            s.adapt(0, ms(5), t);
         }
         assert_eq!(s.link(0).unwrap().rate, ceiling); // ...but never above the ceiling
+    }
+
+    #[test]
+    fn far_behind_halves_the_rate() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        let ceiling = s.link(0).unwrap().max_rate;
+        s.adapt(0, ms(300), t);
+        assert_eq!(s.link(0).unwrap().rate, ceiling * 0.5);
+    }
+
+    #[test]
+    fn a_long_queue_we_caused_ourselves_is_not_a_reason_to_slow_down() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        let ceiling = s.link(0).unwrap().max_rate;
+        // We just sent 20 ms worth of data on link 0: a measured 25 ms queue is what we expect.
+        for _ in 0..10 {
+            s.choose_unlimited(12_500 - WIRE_OVERHEAD, t);
+        }
+        s.adapt(0, ms(25), t);
+        assert_eq!(s.link(0).unwrap().rate, ceiling);
+    }
+
+    #[test]
+    fn an_idle_link_keeps_its_rate() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        s.adapt(0, ms(80), t); // slowed down once
+        let rate = s.link(0).unwrap().rate;
+        s.adapt(0, ms(0), t); // idle: nothing queued, so "keeps up" proves nothing
+        assert_eq!(s.link(0).unwrap().rate, rate);
+    }
+
+    #[test]
+    fn a_draining_queue_does_not_slow_the_link_again() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        let ceiling = s.link(0).unwrap().max_rate;
+        s.adapt(0, ms(400), t); // far behind: halved once
+        assert_eq!(s.link(0).unwrap().rate, ceiling * 0.5);
+        // The buffer empties over the next reports: still long, but shrinking. No more cuts.
+        for queue in [350, 280, 200, 120, 60] {
+            s.adapt(0, ms(queue), t);
+        }
+        assert_eq!(s.link(0).unwrap().rate, ceiling * 0.5);
+        // Growing again: that is new congestion, so it is cut again.
+        s.adapt(0, ms(200), t);
+        assert_eq!(s.link(0).unwrap().rate, ceiling * 0.25);
     }
 
     #[test]
@@ -341,7 +446,7 @@ mod tests {
         let t = Instant::now();
         let mut s = two_links(t);
         for _ in 0..200 {
-            s.adapt(1, ms(500));
+            s.adapt(1, ms(500), t);
         }
         assert_eq!(s.link(1).unwrap().rate, MIN_RATE);
     }
@@ -350,7 +455,7 @@ mod tests {
     fn a_new_ceiling_resets_the_rate() {
         let t = Instant::now();
         let mut s = two_links(t);
-        s.adapt(0, ms(80));
+        s.adapt(0, ms(80), t);
         s.set_max_rate(0, 50.0); // same ceiling: the adapted rate is kept
         assert!(s.link(0).unwrap().rate < s.link(0).unwrap().max_rate);
         s.set_max_rate(0, 40.0); // new ceiling: start again from it
@@ -387,5 +492,30 @@ mod tests {
         s.add_link(10.0, t);
         s.rtt_sample(0, ms(500)); // larger than DEFAULT_RTT, but it is a real measurement
         assert_eq!(s.link(0).unwrap().rtt, ms(500));
+    }
+
+    #[test]
+    fn steady_jitter_is_not_mistaken_for_a_queue() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        let ceiling = s.link(0).unwrap().max_rate;
+        // A real 4G upload: reports of 10-45 ms at any rate, queue or not (measured).
+        for (i, jitter) in [13, 19, 41, 25, 28, 45, 12, 23].into_iter().enumerate() {
+            s.adapt(0, ms(jitter), t + ms(100 * i as u64));
+        }
+        assert_eq!(s.link(0).unwrap().rate, ceiling);
+        // A real queue on top of it is still seen.
+        s.adapt(0, ms(150), t + ms(900));
+        assert!(s.link(0).unwrap().rate < ceiling);
+    }
+
+    #[test]
+    fn a_link_congested_from_the_start_is_still_slowed_down() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        // From its very first report, a 300 ms queue is far behind: halved at once.
+        s.adapt(0, ms(300), t);
+        s.adapt(0, ms(320), t + ms(100));
+        assert!(s.link(0).unwrap().rate < s.link(0).unwrap().max_rate);
     }
 }

@@ -65,18 +65,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mlv_proto::control::{Nack, Probe, ProbeAck};
 use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
 use mlv_proto::handshake::{Initiator, KeyPair, parse_key, to_hex};
-use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType, set_link_id};
-use mlv_proto::history::SentHistory;
+use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType, set_copy_fields};
+use mlv_proto::history::{Resend, SentHistory};
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
 use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time;
 use tun_rs::{AsyncDevice, DeviceBuilder};
 
-use links::{LinkConfig, open_link_socket, parse_link};
+use links::{LinkConfig, card_index, open_link_socket, parse_link};
 
 /// How often each link sends a probe.
 const PROBE_INTERVAL: Duration = Duration::from_millis(100);
@@ -94,13 +94,32 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const LINK_TIMEOUT: Duration = Duration::from_millis(750);
 /// If no link at all brought a message for this long, we do a new handshake.
 const RECONNECT_AFTER: Duration = Duration::from_secs(3);
+/// How often the session keys are renewed by a new handshake (spec: REKEY every hour). The
+/// environment variable MLV_REKEY_SECS overrides it, for tests.
+const REKEY_INTERVAL: Duration = Duration::from_secs(3600);
+/// If a re-key handshake fails, the old keys stay in use and we try again after this long.
+const REKEY_RETRY: Duration = Duration::from_secs(30);
 /// Loss recovery: added to the fastest link's RTT to decide when a requested copy is late.
 const RETRY_MARGIN: Duration = Duration::from_millis(10);
+
+/// How often each link checks whether its network card was replaced (e.g. a phone unplugged
+/// and plugged in again: Linux then creates a new card with the same name).
+const CARD_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// One link: its settings from the command line and its socket.
 struct Link {
     config: LinkConfig,
-    sock: UdpSocket,
+    /// The link's socket, inside a "watch" channel: when the card is replaced, `link_keeper`
+    /// puts a new socket in, and every task using the link picks it up (the receiver is woken
+    /// up by the channel; senders simply take the current one each time).
+    sock: watch::Sender<Arc<UdpSocket>>,
+}
+
+impl Link {
+    /// The link's current socket.
+    fn socket(&self) -> Arc<UdpSocket> {
+        self.sock.borrow().clone()
+    }
 }
 
 /// What one handshake gave us. A new handshake (after the server restarted) replaces it.
@@ -123,6 +142,8 @@ struct Session {
 
 /// What all tasks share. It is created once and handed to every task inside an Arc.
 struct Shared {
+    /// The server's address (to open a new socket when a link's card comes back).
+    server: SocketAddr,
     /// Our key pair and the server's public key, for the handshakes.
     me: KeyPair,
     server_key: [u8; KEY_LEN],
@@ -200,16 +221,17 @@ impl Shared {
         session.next_seq += 1;
         let msg = session.send_cipher.seal(&header, payload);
         // Keep a copy, in case the server tells us it never arrived.
-        session.history.record(header.seq, msg.clone());
+        session.history.record(header.seq, link_id, msg.clone());
         Some(msg)
     }
 
     /// Loss recovery: the server asked for `seqs` again. Returns the copies to send, each with
-    /// the link that would deliver it soonest (a lost message holds up everything behind it).
-    /// The copies are the very same encrypted bytes (encrypt once per sequence number); only
-    /// the link ID changes.
+    /// its link: the one that would deliver it soonest for a first copy (a lost message holds up
+    /// everything behind it), any other link than the original for later copies (spec A2). The
+    /// copies are the very same encrypted bytes (encrypt once per sequence number); only the link
+    /// ID changes.
     fn resends(&self, seqs: &[u64]) -> Vec<(u16, Vec<u8>)> {
-        let copies: Vec<Vec<u8>> = {
+        let copies: Vec<Resend> = {
             let mut guard = self.session.lock().unwrap();
             let Some(session) = guard.as_mut() else {
                 return Vec::new();
@@ -220,9 +242,13 @@ impl Shared {
         };
         let mut scheduler = self.scheduler.lock().unwrap();
         let mut out = Vec::new();
-        for mut msg in copies {
-            if let Some(link) = scheduler.choose_unlimited(msg.len(), Instant::now()) {
-                set_link_id(&mut msg, link);
+        for copy in copies {
+            // The first copy goes on the fastest link; later ones avoid the original link.
+            let link = scheduler.choose_avoiding(copy.msg.len(), Instant::now(), copy.avoid());
+            if let Some(link) = link {
+                let mut msg = copy.msg;
+                let now_ms = self.start.elapsed().as_millis() as u32;
+                set_copy_fields(&mut msg, link, now_ms);
                 out.push((link, msg));
             }
         }
@@ -324,11 +350,15 @@ async fn main() -> io::Result<()> {
         // The scheduler numbers links 0, 1, 2... in the order we add them, which is also
         // their order in `links`, so a link ID is simply a position in that list.
         scheduler.add_link(config.rate_mbit, now);
+        // watch::channel gives a sender (kept in the Link) and a first receiver (not needed:
+        // tasks get their own with subscribe()).
+        let (sock, _) = watch::channel(Arc::new(sock));
         links.push(Link { config, sock });
     }
 
     let link_count = links.len();
     let shared = Arc::new(Shared {
+        server,
         me,
         server_key,
         session: Mutex::new(None),
@@ -380,6 +410,7 @@ async fn main() -> io::Result<()> {
     tasks.spawn(tun_to_links(Arc::clone(&dev), Arc::clone(&shared)));
     for id in 0..link_count as u16 {
         tasks.spawn(prober(Arc::clone(&shared), id));
+        tasks.spawn(link_keeper(Arc::clone(&shared), id));
     }
     tasks.spawn(reorder_to_tun(dev, from_links, Arc::clone(&shared)));
     tasks.spawn(link_monitor(
@@ -456,7 +487,7 @@ async fn handshake(
             "client: handshake on link {link_id} ({})...",
             link.config.card
         );
-        let _ = link.sock.send(&msg).await;
+        let _ = link.socket().send(&msg).await;
 
         // Wait up to HANDSHAKE_TIMEOUT for the answer. time::timeout(limit, work) gives up on
         // `work` when the limit is reached and returns Err in that case.
@@ -508,7 +539,7 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
             continue; // not connected right now (reconnecting): drop the packet
         };
         let link = &shared.links[link_id as usize];
-        if let Err(e) = link.sock.send(&msg).await {
+        if let Err(e) = link.socket().send(&msg).await {
             // One link failing shouldn't stop the others (link_monitor takes it out of use).
             eprintln!(
                 "client: link {link_id} ({}): send failed: {e}",
@@ -529,8 +560,18 @@ async fn link_receiver(
 ) -> io::Result<()> {
     let link = &shared.links[id as usize];
     let mut buf = [0u8; RECV_BUF];
+    // MLV_DEBUG_ADAPT=1 prints every upload queue report and the rate it leads to.
+    let debug_adapt = env::var("MLV_DEBUG_ADAPT").is_ok_and(|v| v == "1");
+    // Our own receiver of the link's socket channel: tells us when the socket is replaced.
+    let mut sockets = link.sock.subscribe();
     loop {
-        let n = match link.sock.recv(&mut buf).await {
+        let sock = sockets.borrow_and_update().clone();
+        // Wait for a message, or for a new socket (then go round and use it).
+        let received = tokio::select! {
+            received = sock.recv(&mut buf) => received,
+            _ = sockets.changed() => continue,
+        };
+        let n = match received {
             Ok(n) => n,
             Err(e) => {
                 // E.g. "connection refused" while the server is not running. Report it, wait
@@ -587,7 +628,22 @@ async fn link_receiver(
                 if let Some(ack) = ProbeAck::decode(&payload) {
                     let rtt_us = shared.now_us().saturating_sub(ack.echo_sent_us);
                     let rtt = Duration::from_micros(rtt_us);
-                    shared.scheduler.lock().unwrap().rtt_sample(id, rtt);
+                    let mut scheduler = shared.scheduler.lock().unwrap();
+                    scheduler.rtt_sample(id, rtt);
+                    // Upload rate adaptation: the server measured how long our messages waited
+                    // in queues on this link; slow down or speed up on it (Scheduler::adapt).
+                    for &(link, queue_us) in &ack.queues {
+                        let queue = Duration::from_micros(u64::from(queue_us));
+                        scheduler.adapt(link, queue, Instant::now());
+                        if debug_adapt {
+                            let rate = scheduler.link(link).map_or(0.0, |l| l.rate);
+                            eprintln!(
+                                "adapt: link {link} upload queue {} ms -> rate {:.1} Mbit/s",
+                                queue_us / 1000,
+                                rate * 8.0 / 1_000_000.0
+                            );
+                        }
+                    }
                 }
                 None // no packet, but it still fills its place in the order
             }
@@ -595,7 +651,7 @@ async fn link_receiver(
             MsgType::Nack => {
                 if let Some(nack) = Nack::decode(&payload) {
                     for (link_id, msg) in shared.resends(&nack.seqs) {
-                        let _ = shared.links[link_id as usize].sock.send(&msg).await;
+                        let _ = shared.links[link_id as usize].socket().send(&msg).await;
                     }
                 }
                 None
@@ -638,14 +694,14 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
         let queue_us = {
             let mut rx = shared.link_rx.lock().unwrap();
             let r = &mut rx[id as usize];
-            let avg_ms = if r.queue_count > 0 {
-                r.queue_sum_ms / r.queue_count
+            let queue_us = if r.queue_count > 0 {
+                ((r.queue_sum_ms / r.queue_count).max(0) * 1000) as u32
             } else {
-                0
+                Probe::NO_DATA // nothing arrived: no information, not "no queue"
             };
             r.queue_sum_ms = 0;
             r.queue_count = 0;
-            (avg_ms.max(0) * 1000) as u32
+            queue_us
         };
         let probe = Probe {
             sent_us: shared.now_us(),
@@ -659,7 +715,7 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
         // A lost or failed probe doesn't matter: the next one comes 100 ms later.
         // (Probes keep going on a down link: their answers are how we notice it's back.)
         if let Some(msg) = shared.seal(MsgType::Probe, id, flags, &probe.encode()) {
-            let _ = link.sock.send(&msg).await;
+            let _ = link.socket().send(&msg).await;
         }
     }
 }
@@ -751,7 +807,7 @@ async fn reorder_to_tun(
             {
                 let n = (payload.len() - 2) / 8; // how many numbers it asks for
                 shared.asked.fetch_add(n as u64, Ordering::Relaxed);
-                let _ = shared.links[link_id as usize].sock.send(&msg).await;
+                let _ = shared.links[link_id as usize].socket().send(&msg).await;
             }
         }
     }
@@ -773,9 +829,10 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
                     // write! adds formatted text to a String (like format!, but appending).
                     let _ = write!(
                         line,
-                        "  [{}] rtt {:.1} ms, sent {:.1} MB, rx {} msgs, queue up to {} ms{}",
+                        "  [{}] rtt {:.1} ms, rate {:.0} Mbit/s, sent {:.1} MB, rx {} msgs, queue up to {} ms{}",
                         link.config.card,
                         state.rtt.as_secs_f64() * 1000.0,
+                        state.rate * 8.0 / 1_000_000.0,
                         state.bytes_sent as f64 / 1_000_000.0,
                         rx[id].msgs,
                         rx[id].queue_max_ms,
@@ -800,12 +857,19 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
 }
 
 /// Every CHECK_INTERVAL (250 ms): takes links that went silent out of use, puts links that
-/// came back into use again, and does a new handshake if every link has gone silent.
+/// came back into use again, and does a new handshake if every link has gone silent, or when
+/// the keys are due to be renewed (every REKEY_INTERVAL).
 async fn link_monitor(
     shared: Arc<Shared>,
     mut responses: mpsc::Receiver<HandshakeResp>,
     to_reorder: mpsc::Sender<Inbound>,
 ) -> io::Result<()> {
+    let rekey_every = env::var("MLV_REKEY_SECS")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(REKEY_INTERVAL);
+    let mut next_rekey = Instant::now() + rekey_every;
     let mut ticker = time::interval(CHECK_INTERVAL);
     loop {
         ticker.tick().await;
@@ -836,15 +900,34 @@ async fn link_monitor(
 
         // 2. Nothing from the server on any link for a while: its session is probably gone
         //    (restart), so do a new handshake. Keep trying until it works.
-        if now.saturating_duration_since(newest) > RECONNECT_AFTER {
-            println!("client: no answer from the server on any link: reconnecting");
-            let session = loop {
+        // 3. Or it's time to renew the keys (REKEY): a new handshake gives new keys. Traffic
+        //    keeps flowing with the old keys meanwhile; only the few messages in flight at the
+        //    switch are lost, which TCP re-sends. If it fails, keep the old keys, retry later.
+        let reconnect = now.saturating_duration_since(newest) > RECONNECT_AFTER;
+        let rekey = now >= next_rekey;
+        if reconnect || rekey {
+            let session = if reconnect {
+                println!("client: no answer from the server on any link: reconnecting");
+                loop {
+                    match handshake(&shared, &mut responses).await {
+                        Ok(session) => break session,
+                        Err(e) => eprintln!("client: {e}"),
+                    }
+                }
+            } else {
+                println!("client: renewing the session keys (re-key)");
                 match handshake(&shared, &mut responses).await {
-                    Ok(session) => break session,
-                    Err(e) => eprintln!("client: {e}"),
+                    Ok(session) => session,
+                    Err(e) => {
+                        eprintln!("client: re-key failed, keeping the current keys: {e}");
+                        next_rekey = Instant::now() + REKEY_RETRY;
+                        continue;
+                    }
                 }
             };
-            println!("client: reconnected, encrypted session {:08x}", session.id);
+            next_rekey = Instant::now() + rekey_every;
+            let what = if reconnect { "reconnected" } else { "re-keyed" };
+            println!("client: {what}, encrypted session {:08x}", session.id);
             // Tell the reorder task first, so no message of the new session arrives before it
             // has started afresh. Then switch to the new session.
             if to_reorder.send(Inbound::NewSession).await.is_err() {
@@ -854,6 +937,40 @@ async fn link_monitor(
             let mut heard = shared.last_heard.lock().unwrap();
             for t in heard.iter_mut() {
                 *t = Instant::now(); // give every link a fresh chance
+            }
+        }
+    }
+}
+
+/// One task per link: every CARD_CHECK_INTERVAL, checks whether the link's network card was
+/// replaced (unplugged and plugged in again: same name, new card). The old socket is tied to the
+/// old card and would stay dead, so a new socket is opened on the new card and handed to the
+/// link's tasks. Until then, failover keeps the traffic on the other links.
+async fn link_keeper(shared: Arc<Shared>, id: u16) -> io::Result<()> {
+    let link = &shared.links[id as usize];
+    let card = &link.config.card;
+    // The kernel's number for the card the current socket is tied to.
+    let mut index = card_index(card);
+    let mut ticker = time::interval(CARD_CHECK_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let now = card_index(card);
+        if now == index {
+            continue; // same card as before (or still missing)
+        }
+        match now {
+            None => {
+                println!("client: link {id} ({card}): the card disappeared, waiting for it");
+                index = None;
+            }
+            // A card with this name exists again (or was replaced): open a socket on it. This
+            // can fail while it has no address or route yet; then we try again next time.
+            Some(_) => {
+                if let Ok(sock) = open_link_socket(card, shared.server) {
+                    link.sock.send_replace(Arc::new(sock));
+                    println!("client: link {id} ({card}): the card is back, link re-opened");
+                    index = now;
+                }
             }
         }
     }

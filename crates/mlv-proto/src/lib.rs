@@ -12,12 +12,14 @@
 // - crypto:    encrypts and checks one message (ChaCha20-Poly1305, nonce = sequence number)
 // - replay:    the anti-replay window, which refuses a message received twice
 // - history:   the last messages sent, so a lost one can be sent again (loss recovery)
+// - meter:     measures how long a link's messages waited in queues (for rate adaptation)
 
 pub mod control;
 pub mod crypto;
 pub mod handshake;
 pub mod header;
 pub mod history;
+pub mod meter;
 pub mod reorder;
 pub mod replay;
 pub mod scheduler;

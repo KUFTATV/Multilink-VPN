@@ -7,7 +7,11 @@
 //   long the server's messages recently waited in queues on it), so the server's own scheduler
 //   can choose links well for traffic going back to the client, and slow down on a link whose
 //   queue keeps growing (see Scheduler::adapt).
-// - ProbeAck (server -> client, on the same link): "here is the time you sent me".
+// - ProbeAck (server -> client, on the same link): "here is the time you sent me", plus how long
+//   the client's messages waited in queues lately on *each* of its links, so the client can adapt
+//   its own (upload) rates, as the server does for downloads. Every answer reports all links: a
+//   congested link loses most of its own probes, so its report must be able to come back by
+//   another link.
 //   When it comes back, the client subtracts that time from its clock now: the result is how
 //   long the round trip took on that link (its RTT).
 //
@@ -29,15 +33,19 @@ pub struct Probe {
     /// The link's rate in kilobits per second, as given on the client's command line.
     pub rate_kbit: u32,
     /// How long the server's messages waited in queues on this link, on average, since the
-    /// previous probe, in microseconds (0 if none arrived).
+    /// previous probe, in microseconds; Probe::NO_DATA if none arrived ("no data" must not look
+    /// like "no queue": a link whose messages are all lost would otherwise get a higher rate).
     pub queue_us: u32,
 }
 
-/// ProbeAck payload: 8 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ProbeAck payload: 8 bytes, a count (1 byte), then 6 bytes per link reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeAck {
     /// A copy of the probe's `sent_us`, sent back unchanged.
     pub echo_sent_us: u64,
+    /// For each link that brought messages since the previous answer: (link ID, how long the
+    /// client's messages waited in queues on it, on average, in microseconds; see meter.rs).
+    pub queues: Vec<(u16, u32)>,
 }
 
 /// Nack payload: a count (2 bytes), then that many sequence numbers (8 bytes each).
@@ -79,6 +87,9 @@ impl Nack {
 }
 
 impl Probe {
+    /// `queue_us` value meaning "no message arrived on this link since the last probe".
+    pub const NO_DATA: u32 = u32::MAX;
+
     pub const LEN: usize = 20;
 
     pub fn encode(&self) -> [u8; Probe::LEN] {
@@ -104,17 +115,43 @@ impl Probe {
 }
 
 impl ProbeAck {
-    pub const LEN: usize = 8;
+    /// The most links one answer reports (the server allows 16 links per client).
+    pub const MAX_QUEUES: usize = 16;
 
-    pub fn encode(&self) -> [u8; ProbeAck::LEN] {
-        self.echo_sent_us.to_be_bytes()
+    pub fn encode(&self) -> Vec<u8> {
+        let queues = &self.queues[..self.queues.len().min(ProbeAck::MAX_QUEUES)];
+        let mut out = Vec::with_capacity(9 + 6 * queues.len());
+        out.extend_from_slice(&self.echo_sent_us.to_be_bytes());
+        out.push(queues.len() as u8);
+        for (link_id, queue_us) in queues {
+            out.extend_from_slice(&link_id.to_be_bytes());
+            out.extend_from_slice(&queue_us.to_be_bytes());
+        }
+        out
     }
 
-    /// Reads a probe answer from the payload; None if the payload is too short.
+    /// Reads a probe answer from the payload; None if it is cut short or lists too many links.
     pub fn decode(payload: &[u8]) -> Option<ProbeAck> {
-        let bytes = payload.get(..ProbeAck::LEN)?;
+        let echo_sent_us = u64::from_be_bytes(payload.get(..8)?.try_into().unwrap());
+        let count = *payload.get(8)? as usize;
+        if count > ProbeAck::MAX_QUEUES {
+            return None;
+        }
+        let bytes = payload.get(9..9 + 6 * count)?;
+        let queues = bytes
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|c| {
+                (
+                    u16::from_be_bytes([c[0], c[1]]),
+                    u32::from_be_bytes([c[2], c[3], c[4], c[5]]),
+                )
+            })
+            .collect();
         Some(ProbeAck {
-            echo_sent_us: u64::from_be_bytes(bytes.try_into().unwrap()),
+            echo_sent_us,
+            queues,
         })
     }
 }
@@ -138,8 +175,16 @@ mod tests {
     fn probe_ack_round_trip() {
         let ack = ProbeAck {
             echo_sent_us: 987_654_321,
+            queues: vec![(0, 4_321), (1, 250_000)],
         };
+        assert_eq!(ack.encode().len(), 9 + 2 * 6);
         assert_eq!(ProbeAck::decode(&ack.encode()), Some(ack));
+        // An answer with no reports is fine too.
+        let empty = ProbeAck {
+            echo_sent_us: 1,
+            queues: Vec::new(),
+        };
+        assert_eq!(ProbeAck::decode(&empty.encode()), Some(empty));
     }
 
     #[test]
@@ -163,6 +208,7 @@ mod tests {
     #[test]
     fn short_payloads_are_rejected() {
         assert_eq!(Probe::decode(&[0u8; 19]), None);
-        assert_eq!(ProbeAck::decode(&[0u8; 7]), None);
+        assert_eq!(ProbeAck::decode(&[0u8; 8]), None); // no count byte
+        assert_eq!(ProbeAck::decode(&[0, 0, 0, 0, 0, 0, 0, 0, 1, 0]), None); // cut short
     }
 }

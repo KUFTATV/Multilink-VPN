@@ -180,6 +180,17 @@ showed up first.
 | `time::timeout(d, work)` | `poll()` with a timeout | Waits for `work` at most `d`; gives `Err` if the time ran out. | M5 |
 | `[profile.dev] opt-level` | `gcc -O1` | How much the compiler optimizes a build; `[profile.dev.package."*"]` sets it for libraries only. | M5 |
 
+## M7: spec gaps
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| `tokio::sync::watch` channel | a shared variable + a condition variable | Holds the latest value; receivers can read it and wait until it changes. | M7 |
+| `send_replace(v)` / `subscribe()` / `borrow_and_update()` / `changed()` | | Put a new value in / get a new receiver / read it and mark it seen / wait for the next one. | M7 |
+| `Arc<UdpSocket>` | a refcounted pointer to the socket | Several tasks share one socket; it is closed when the last `Arc` goes away. | M7 |
+| `/sys/class/net/<card>/ifindex` | `if_nametoindex()` | The kernel's number for a card; a re-plugged card gets a new one. | M7 |
+| "no data" sentinel (`u32::MAX`), `Option` | a special value like `-1` | Keeps "nothing measured" apart from "measured 0". | M7 |
+| re-key | | Renewing the session keys with a fresh handshake, so one key never encrypts too much. | M7 |
+
 ## Loss recovery (after M6)
 
 | Term | C equivalent | One-line explanation | First seen |

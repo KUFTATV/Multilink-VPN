@@ -50,8 +50,9 @@ use std::time::{Duration, Instant};
 use mlv_proto::control::{Nack, Probe, ProbeAck};
 use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
 use mlv_proto::handshake::{Incoming, KeyPair, parse_key, random_session_id, to_hex};
-use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType, set_link_id};
+use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType, set_copy_fields};
 use mlv_proto::history::SentHistory;
+use mlv_proto::meter::QueueMeter;
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
 use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
@@ -109,6 +110,9 @@ struct Session {
     /// Messages sent on each link (data and probe answers), to compare with what the client
     /// received on that link: the difference is what the link lost.
     msgs_sent: Vec<u64>,
+    /// Per link: how long the client's messages waited in queues (reported back in probe
+    /// answers, so the client adapts its upload rate on each link).
+    rx_queue: Vec<QueueMeter>,
     /// Our scheduler for traffic going back to the client.
     scheduler: Scheduler,
     /// The next sequence number for our messages to this client (one counter for every
@@ -129,6 +133,7 @@ impl Session {
             last_heard: Vec::new(),
             client_hears: Vec::new(),
             msgs_sent: Vec::new(),
+            rx_queue: Vec::new(),
             scheduler: Scheduler::new(),
             next_seq: 0,
             history: SentHistory::new(),
@@ -146,6 +151,7 @@ impl Session {
             self.last_heard.push(now);
             self.client_hears.push(true);
             self.msgs_sent.push(0);
+            self.rx_queue.push(QueueMeter::new());
         }
         self.last_heard[link_id as usize] = now;
         let known = &mut self.link_addrs[link_id as usize];
@@ -196,7 +202,7 @@ impl Session {
         };
         self.next_seq += 1;
         let msg = self.send_cipher.seal(&header, payload);
-        self.history.record(header.seq, msg.clone());
+        self.history.record(header.seq, link_id, msg.clone());
         self.msgs_sent[link_id as usize] += 1;
         msg
     }
@@ -209,20 +215,30 @@ impl Session {
     }
 
     /// Loss recovery: the client asked for `seqs` again. Returns the copies to send, each with
-    /// the address to send it to, on the link that would deliver it soonest (a lost message
-    /// holds up everything behind it). The copies are the very same encrypted bytes; only the
-    /// link ID in the header changes.
-    fn resends(&mut self, seqs: &[u64], now: Instant) -> Vec<(Vec<u8>, SocketAddr)> {
+    /// the address to send it to: on the link that would deliver it soonest for a first copy (a
+    /// lost message holds up everything behind it), on another link than the original for later
+    /// copies (spec A2). The copies are the very same encrypted bytes; only the link ID changes.
+    fn resends(
+        &mut self,
+        seqs: &[u64],
+        now: Instant,
+        start: Instant,
+    ) -> Vec<(Vec<u8>, SocketAddr)> {
         let mut out = Vec::new();
         for &seq in seqs {
-            let Some(mut msg) = self.history.take_resend(seq) else {
-                continue; // forgotten, or already sent again once
+            let Some(copy) = self.history.take_resend(seq) else {
+                continue; // forgotten, or already sent again MAX_TRIES times
             };
-            let link = self.scheduler.choose_unlimited(msg.len(), now);
+            // The first copy goes on the fastest link; later ones avoid the original link.
+            let link = self
+                .scheduler
+                .choose_avoiding(copy.msg.len(), now, copy.avoid());
             if let Some(link) = link
                 && let Some(addr) = self.addr(link)
             {
-                set_link_id(&mut msg, link);
+                let mut msg = copy.msg;
+                let now_ms = start.elapsed().as_millis() as u32;
+                set_copy_fields(&mut msg, link, now_ms);
                 self.msgs_sent[link as usize] += 1;
                 out.push((msg, addr));
             }
@@ -481,6 +497,10 @@ async fn net_receiver(
             // Only now that the message is proven to come from the client do we trust the
             // address it came from (so nobody can redirect our traffic to themselves).
             session.learn_link(header.link_id, from, now);
+            // Queue time of the client's messages on this link (our clock - the client's).
+            let delay_ms =
+                shared.start.elapsed().as_millis() as i64 - i64::from(header.timestamp_ms);
+            session.rx_queue[header.link_id as usize].record(delay_ms);
 
             // A probe: keep what it tells us about the link, and prepare the answer.
             let probe = match header.msg_type {
@@ -496,19 +516,33 @@ async fn net_receiver(
                 if rate_mbit > 0.0 {
                     session.scheduler.set_max_rate(header.link_id, rate_mbit);
                 }
-                // Rate adaptation: how long our messages waited in queues on this link lately.
-                session.scheduler.adapt(
-                    header.link_id,
-                    Duration::from_micros(u64::from(probe.queue_us)),
-                );
+                // Rate adaptation: how long our messages waited in queues on this link lately
+                // (if any arrived: NO_DATA means the client has nothing to tell).
+                if probe.queue_us != Probe::NO_DATA {
+                    session.scheduler.adapt(
+                        header.link_id,
+                        Duration::from_micros(u64::from(probe.queue_us)),
+                        now,
+                    );
+                }
                 if probe.rtt_us > 0 {
                     // The client measured the round trip on this link; it is the same
                     // round trip for us, so we can use it too.
                     let rtt = Duration::from_micros(u64::from(probe.rtt_us));
                     session.scheduler.rtt_sample(header.link_id, rtt);
                 }
+                // Upload rate adaptation: tell the client how long its messages waited, on every
+                // link that brought some since the last answer (not just this link: a congested
+                // link's own probes mostly get lost, so its report must also go by the others).
+                let queues = session
+                    .rx_queue
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(id, meter)| meter.take_average_us().map(|q| (id as u16, q)))
+                    .collect();
                 let ack = ProbeAck {
                     echo_sent_us: probe.sent_us,
+                    queues,
                 };
                 probe_answer = Some(session.seal(
                     MsgType::ProbeAck,
@@ -521,7 +555,7 @@ async fn net_receiver(
             // Loss recovery: the client says these numbers never arrived: prepare the copies.
             let resends = match header.msg_type {
                 MsgType::Nack => Nack::decode(&payload)
-                    .map(|nack| session.resends(&nack.seqs, now))
+                    .map(|nack| session.resends(&nack.seqs, now, shared.start))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };

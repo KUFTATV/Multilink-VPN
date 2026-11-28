@@ -24,10 +24,17 @@
 #  11. a ping keeps going while link A dies                           (failover works)
 #  12. link A is taken back into use when it comes back               (links are re-added)
 #  13. after a server restart, the client reconnects by itself        (reconnect works)
+#  M7 (the spec's missing parts):
+#  14. cable C is removed and created again (like a phone unplugged and plugged back in):
+#      the client re-opens the link by itself and uses it again       (card comes back)
+#  15. keys renewed every 2 s during a download: the file is intact   (re-keying works)
+#      and the speed stays >= 70% of normal
+#  16. the client claims cable C does 40 Mbit/s (really 20): download   (rate adaptation, both
+#      and upload still reach >= 70% of their speed with right rates   directions)
 #   Then the same download with the client using one link at a time:
-#  14. two links are faster than the fastest single link              (aggregation helps)
-#  15. two links reach at least 80% of the two single speeds added up (the spec's target)
-#  16. a client whose key isn't allowed gets no answer                (authentication works)
+#  17. two links are faster than the fastest single link              (aggregation helps)
+#  18. two links reach at least 80% of the two single speeds added up (the spec's target)
+#  19. a client whose key isn't allowed gets no answer                (authentication works)
 #
 # The real Internet can't be reached from the sandbox (that would need root on WSL itself),
 # so a small web server plays "the Internet" at 10.98.0.1, where WSL normally is.
@@ -109,7 +116,9 @@ start_client() {
     kill "$CLIENT_PID" 2>/dev/null
     wait "$CLIENT_PID" 2>/dev/null
   fi
-  ip netns exec mlv-client ./target/$PROFILE/mlv-client "$SERVER_ADDR" \
+  # CLIENT_ENV: extra environment settings for this client, e.g. "MLV_REKEY_SECS=2".
+  # shellcheck disable=SC2086 # empty or one word on purpose
+  ip netns exec mlv-client env ${CLIENT_ENV:-} ./target/$PROFILE/mlv-client "$SERVER_ADDR" \
     --key "$WORK/client.key" --server-key "$SERVER_PUB" "$@" \
     > "$WORK/client-$name.log" 2>&1 &
   CLIENT_PID=$!
@@ -373,6 +382,88 @@ if [ "$RECONNECTED" = yes ] && ip netns exec mlv-client ping -c 3 -W 2 10.8.0.1 
   pass "after a server restart, the client reconnects by itself"
 else
   fail "after a server restart, the client reconnects by itself (see $WORK/client-both.log)"
+fi
+
+# --- Step 3b: M7, the spec's missing parts --------------------------------------------------
+
+# Card replaced: delete cable C (both ends vanish, like an unplugged phone), wait, then build
+# it again exactly as netns.sh does. The new veth-cli2 is a new card for Linux (new index), so
+# the client's old socket is dead: it must notice and open a new one by itself.
+ip -n mlv-client link del veth-cli2
+sleep 3
+ip link add veth-cli2 type veth peer name veth-srv2
+ip link set veth-cli2 netns mlv-client
+ip link set veth-srv2 netns mlv-server
+ip -n mlv-client addr add 10.99.1.1/24 dev veth-cli2
+ip -n mlv-server addr add 10.99.1.2/24 dev veth-srv2
+ip -n mlv-client link set veth-cli2 up
+ip -n mlv-server link set veth-srv2 up
+ip -n mlv-client route add 10.97.0.1/32 via 10.99.1.2 dev veth-cli2 metric 20
+ip netns exec mlv-client tc qdisc add dev veth-cli2 root netem rate 20mbit delay 20ms limit 200
+ip netns exec mlv-server tc qdisc add dev veth-srv2 root netem rate 20mbit delay 20ms limit 200
+CARD_BACK=no
+for _ in $(seq 80); do # up to 8 seconds
+  grep -q 'veth-cli2): the card is back' "$WORK/client-both.log" &&
+    grep -q 'link 1 (veth-cli2) is back up' "$WORK/client-both.log" && CARD_BACK=yes && break
+  sleep 0.1
+done
+if [ "$CARD_BACK" = yes ] && ip netns exec mlv-client ping -c 3 -W 2 10.8.0.1 > /dev/null 2>&1; then
+  pass "cable C removed and created again: the client re-opened the link and uses it"
+else
+  fail "cable C removed and created again (re-opened: $CARD_BACK, see $WORK/client-both.log)"
+fi
+
+# Re-keying: a client that renews its keys every 2 seconds, during the 20 MB download.
+CLIENT_ENV="MLV_REKEY_SECS=2" start_client rekey "$LINK_A" "$LINK_C" ||
+  { fail "client start (re-key every 2 s)"; exit 1; }
+sleep 2 # let the first re-key happen before the download starts
+read -r CODE_RK SPEED_RK <<< "$(download rekey)"
+REKEYS="$(grep -c 're-keyed' "$WORK/client-rekey.log")"
+RK_PERCENT="$(awk -v r="$SPEED_RK" -v b="$SPEED_BOTH" 'BEGIN { printf "%.0f", (b > 0) ? 100 * r / b : 0 }')"
+if [ "$CODE_RK" = 200 ] && [ "$REKEYS" -ge 2 ] && [ "$RK_PERCENT" -ge 70 ] &&
+  [ "$ORIGINAL" = "$(sha256sum < "$WORK/download-rekey.bin" 2>/dev/null)" ]; then
+  pass "keys renewed every 2 s ($REKEYS times): file intact, $SPEED_RK Mbit/s ($RK_PERCENT% of normal)"
+else
+  fail "keys renewed every 2 s ($REKEYS times): '$SPEED_RK' Mbit/s ($RK_PERCENT%), code '$CODE_RK'"
+fi
+
+# Rate adaptation in both directions. upload NAME: sends 10 MB from the PC to a receiver on
+# 10.98.0.1 (beyond the server) and prints the speed in Mbit/s. The receiver confirms the end,
+# so the time includes every byte arriving, not just leaving the PC.
+cat > "$WORK/upload.py" <<'PY'
+import socket, sys, time
+if sys.argv[1] == "receive":
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("10.98.0.1", 9000)); srv.listen(1)
+    while True:
+        conn, _ = srv.accept()
+        while conn.recv(65536):
+            pass
+        conn.sendall(b"done"); conn.close()
+else:
+    data = b"x" * (10 * 1000 * 1000)
+    s = socket.create_connection(("10.98.0.1", 9000), timeout=60)
+    start = time.time()
+    s.sendall(data); s.shutdown(socket.SHUT_WR); s.recv(4)
+    print(f"{len(data) * 8 / (time.time() - start) / 1e6:.1f}")
+PY
+python3 "$WORK/upload.py" receive > /dev/null 2>&1 &
+sleep 0.5
+upload() { ip netns exec mlv-client python3 "$WORK/upload.py" send 2>/dev/null || echo 0; }
+start_client right "$LINK_A" "$LINK_C" || { fail "client start (right rates)"; exit 1; }
+UP_RIGHT="$(upload)"
+# Twice the real rate: a realistic mistake. (At 10x, the delay signal mostly stays under the
+# thresholds that real 4G jitter requires, because netem's small buffer drops packets at ~100 ms.)
+start_client wrong "$LINK_A" veth-cli2=40 || { fail "client start (wrong rates)"; exit 1; }
+sleep 2 # give the rates a moment to adapt
+read -r CODE_WR SPEED_WR <<< "$(download wrong)"
+UP_WRONG="$(upload)"
+WR_PERCENT="$(awk -v r="$SPEED_WR" -v b="$SPEED_BOTH" 'BEGIN { printf "%.0f", (b > 0) ? 100 * r / b : 0 }')"
+UP_PERCENT="$(awk -v r="$UP_WRONG" -v b="$UP_RIGHT" 'BEGIN { printf "%.0f", (b > 0) ? 100 * r / b : 0 }')"
+if [ "$CODE_WR" = 200 ] && [ "$WR_PERCENT" -ge 70 ] && [ "$UP_PERCENT" -ge 70 ]; then
+  pass "cable C announced at 40 Mbit/s (really 20): download $SPEED_WR ($WR_PERCENT%), upload $UP_WRONG ($UP_PERCENT% of $UP_RIGHT)"
+else
+  fail "cable C announced at 40 Mbit/s: download '$SPEED_WR' ($WR_PERCENT%), upload '$UP_WRONG' ($UP_PERCENT% of '$UP_RIGHT')"
 fi
 
 # --- Step 4: one link at a time, to compare speeds --------------------------------------
