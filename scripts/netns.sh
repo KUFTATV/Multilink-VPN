@@ -11,18 +11,30 @@
 # addresses, its own routing rules. A program started inside it sees only that copy,
 # so for networking purposes it behaves like a different computer.
 #
-# Two virtual cables ("veth pairs") connect the pieces. A veth pair is two fake network
+# Virtual cables ("veth pairs") connect the pieces. A veth pair is two fake network
 # cards joined by a wire: whatever goes into one end comes out of the other.
 #
-#   [mlv-client]                   [mlv-server]                       [WSL itself]
-#   plays your PC                  plays the VPS                      plays the Internet
+#   [mlv-client]                    [mlv-server]                       [WSL itself]
+#   plays your PC                   plays the VPS                      plays the Internet
+#                                   public address 10.97.0.1
+#   veth-cli  10.99.0.1 <-cable A-> veth-srv  10.99.0.2    (link 0: fast, like Wi-Fi)
+#   veth-cli2 10.99.1.1 <-cable C-> veth-srv2 10.99.1.2    (link 1: slower, like 4G)
+#                                   veth-wan-srv 10.98.0.2 <-cable B-> veth-wan 10.98.0.1
+#                                                                      eth0 -> real Internet
 #
-#   veth-cli 10.99.0.1 <-cable A-> veth-srv 10.99.0.2
-#                                  veth-wan-srv 10.98.0.2 <-cable B-> veth-wan 10.98.0.1
-#                                                                     eth0 -> real Internet
-#
-# Cable A is the link the VPN tunnel travels over (later, in M4, we add more of these).
+# Cables A and C are the PC's two Internet connections: the VPN spreads its traffic over both.
 # Cable B is the server's own Internet connection.
+#
+# On the real Internet, all of the PC's connections reach the VPS at the same single address.
+# To imitate that, the server gets one extra "public" address, 10.97.0.1, and the PC gets a
+# route to it through each cable. The client then sends to 10.97.0.1 on every link.
+#
+# To make the two links behave like real, different connections, we slow them down with
+# "netem" (network emulator, part of Linux's "tc" traffic-control tool):
+#   cable A: 50 Mbit/s, 5 ms each way  (10 ms round trip)
+#   cable C: 20 Mbit/s, 20 ms each way (40 ms round trip)
+# Start the client with matching rates: veth-cli=50 veth-cli2=20.
+# Set NETEM=0 to leave the cables at full speed: sudo NETEM=0 scripts/netns.sh up
 #
 # Usage:
 #   sudo scripts/netns.sh up      build everything
@@ -38,6 +50,9 @@ set -euo pipefail
 # Check yours with: ip route show default   (the name after "dev").
 # You can override it like this: sudo WAN_IF=wlan0 scripts/netns.sh up
 WAN_IF="${WAN_IF:-eth0}"
+
+# 1 = slow the cables down with netem (see above), 0 = leave them at full speed.
+NETEM="${NETEM:-1}"
 
 case "${1:-}" in
   up)
@@ -70,6 +85,15 @@ case "${1:-}" in
     ip -n mlv-client link set veth-cli up
     ip -n mlv-server link set veth-srv up
 
+    # Cable C, the PC's second link: built exactly like cable A, on its own network 10.99.1.x.
+    ip link add veth-cli2 type veth peer name veth-srv2
+    ip link set veth-cli2 netns mlv-client
+    ip link set veth-srv2 netns mlv-server
+    ip -n mlv-client addr add 10.99.1.1/24 dev veth-cli2
+    ip -n mlv-server addr add 10.99.1.2/24 dev veth-srv2
+    ip -n mlv-client link set veth-cli2 up
+    ip -n mlv-server link set veth-srv2 up
+
     # ---------------------------------------------------------------
     # Step 3: cable B, between the VPS and WSL (the VPS's Internet access).
     # ---------------------------------------------------------------
@@ -100,6 +124,34 @@ case "${1:-}" in
     ip -n mlv-server route add default via 10.98.0.1
 
     # ---------------------------------------------------------------
+    # Step 5b: give the VPS one "public" address, reachable over both links.
+    # ---------------------------------------------------------------
+    # 10.97.0.1 goes on the server's lo card. "/32" means "just this one address".
+    # The server program listens on it (mlv-server 10.97.0.1:51820).
+    ip -n mlv-server addr add 10.97.0.1/32 dev lo
+    # The PC gets one route to 10.97.0.1 per cable: "via 10.99.0.2 dev veth-cli" means
+    # "hand it to the VPS's end of cable A". Each client socket is tied to one card, and Linux
+    # then uses the route through that card. "metric" ranks the routes for programs that don't
+    # choose a card: the lower number (cable A) wins.
+    ip -n mlv-client route add 10.97.0.1/32 via 10.99.0.2 dev veth-cli metric 10
+    ip -n mlv-client route add 10.97.0.1/32 via 10.99.1.2 dev veth-cli2 metric 20
+
+    # ---------------------------------------------------------------
+    # Step 5c: make the two links slower and different (netem), like real connections.
+    # ---------------------------------------------------------------
+    # "tc qdisc add dev CARD root netem ..." puts a "queueing discipline" (a rule for how the
+    # card sends packets) on CARD: here, at most RATE, and every packet DELAYED by some time.
+    # It only affects packets *leaving* a card, so we set it on both ends of each cable, one
+    # for each direction. "limit 200" is how many packets may wait in line; a shorter line
+    # keeps the delay from growing huge when a link is overloaded.
+    if [ "$NETEM" = 1 ]; then
+      ip netns exec mlv-client tc qdisc add dev veth-cli root netem rate 50mbit delay 5ms limit 200
+      ip netns exec mlv-server tc qdisc add dev veth-srv root netem rate 50mbit delay 5ms limit 200
+      ip netns exec mlv-client tc qdisc add dev veth-cli2 root netem rate 20mbit delay 20ms limit 200
+      ip netns exec mlv-server tc qdisc add dev veth-srv2 root netem rate 20mbit delay 20ms limit 200
+    fi
+
+    # ---------------------------------------------------------------
     # Step 6: make WSL pass the VPS's traffic on to the real Internet.
     # ---------------------------------------------------------------
     # This is only needed because of our fake setup: a real VPS is already
@@ -123,7 +175,12 @@ table ip mlv_host {
 }
 EOF
 
-    echo "ready: mlv-client (10.99.0.1) <-> mlv-server (10.99.0.2, Internet via $WAN_IF)"
+    if [ "$NETEM" = 1 ]; then
+      SPEEDS="link 0: 50 Mbit/s 10 ms, link 1: 20 Mbit/s 40 ms"
+    else
+      SPEEDS="links at full speed"
+    fi
+    echo "ready: mlv-client <-> mlv-server 10.97.0.1 over veth-cli + veth-cli2 ($SPEEDS), Internet via $WAN_IF"
     ;;
 
   down)

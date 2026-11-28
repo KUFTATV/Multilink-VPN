@@ -1,0 +1,257 @@
+// scheduler.rs: decides which link each outgoing message is sent on.
+//
+// The goal: deliver every packet as early as possible. For each link we estimate when a packet
+// sent now would arrive, and pick the link with the smallest estimate (spec §7.4):
+//
+//     arrival time on link l  =  RTT_l / 2  +  queued_l / rate_l
+//
+// - RTT ("round-trip time"): how long a message takes to go there and back on that link.
+//   Half of it is roughly the one-way travel time.
+// - rate: how many bytes per second the link can carry.
+// - queued: our estimate of how many bytes we already sent on that link that haven't left
+//   it yet (they are waiting in line inside the link). A packet joins the back of that line,
+//   so it must wait for those bytes first: queued / rate seconds.
+//
+// Every time we send on a link we add the packet's size to its "queued". As time passes, the
+// link carries bytes away at its rate, so "queued" goes down by rate x elapsed time (never
+// below zero). So a fast link gets most packets, until its line gets long enough that the
+// slower link would deliver sooner; then the slow link gets some too. This is why the method
+// uses every link fully, instead of overloading the slow one as taking turns would.
+//
+// Like reorder.rs, this file has no network code and takes "now" as a parameter, so the logic
+// can be tested with made-up times.
+
+use std::time::{Duration, Instant};
+
+/// RTT assumed for a link until it has been measured.
+pub const DEFAULT_RTT: Duration = Duration::from_millis(100);
+
+/// Bytes added around every message on the wire, which the link must carry too:
+/// an IPv4 header (20 bytes) and a UDP header (8 bytes). Without counting them, the scheduler
+/// would think a link empties a little faster than it really does, and overfill it.
+pub const WIRE_OVERHEAD: usize = 28;
+
+/// What the scheduler knows about one link.
+#[derive(Debug, Clone)]
+pub struct LinkState {
+    /// Bytes per second the link can carry.
+    pub rate: f64,
+    /// Smallest round-trip time measured so far (see `rtt_sample`).
+    pub rtt: Duration,
+    /// Whether any RTT has been measured yet.
+    pub rtt_measured: bool,
+    /// Estimated bytes sent on this link that haven't left it yet.
+    pub queued: f64,
+    /// When `queued` was last brought up to date.
+    last_drain: Instant,
+    /// Total bytes ever sent on this link (for the statistics printed by the programs).
+    pub bytes_sent: u64,
+    /// Whether the link may be used. A link that is "down" is never chosen.
+    /// (The server marks links down until it knows where to send; M6 uses it for failover.)
+    pub up: bool,
+}
+
+pub struct Scheduler {
+    /// One entry per link. The position in this list is the link's ID (0, 1, 2...).
+    links: Vec<LinkState>,
+}
+
+impl Scheduler {
+    pub fn new() -> Scheduler {
+        Scheduler { links: Vec::new() }
+    }
+
+    /// Adds a link with the given rate in megabits per second; returns its link ID.
+    pub fn add_link(&mut self, rate_mbit: f64, now: Instant) -> u16 {
+        self.links.push(LinkState {
+            rate: mbit_to_bytes_per_sec(rate_mbit),
+            rtt: DEFAULT_RTT,
+            rtt_measured: false,
+            queued: 0.0,
+            last_drain: now,
+            bytes_sent: 0,
+            up: true,
+        });
+        (self.links.len() - 1) as u16
+    }
+
+    /// How many links there are.
+    pub fn len(&self) -> usize {
+        self.links.len()
+    }
+
+    /// True if there are no links at all.
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+
+    /// Read-only view of one link (for printing statistics).
+    pub fn link(&self, id: u16) -> Option<&LinkState> {
+        self.links.get(id as usize)
+    }
+
+    /// Changes a link's rate (in megabits per second).
+    pub fn set_rate(&mut self, id: u16, rate_mbit: f64) {
+        if let Some(link) = self.links.get_mut(id as usize) {
+            link.rate = mbit_to_bytes_per_sec(rate_mbit);
+        }
+    }
+
+    /// Marks a link as usable (true) or not (false).
+    pub fn set_up(&mut self, id: u16, up: bool) {
+        if let Some(link) = self.links.get_mut(id as usize) {
+            link.up = up;
+        }
+    }
+
+    /// Records a measured round trip. We keep the smallest one seen: when a link is busy,
+    /// messages also wait in its line, which makes the measured RTT larger, but the "queued"
+    /// part of the formula already counts that waiting. Keeping the smallest RTT gives us just
+    /// the travel time, so the waiting isn't counted twice.
+    pub fn rtt_sample(&mut self, id: u16, sample: Duration) {
+        // `let ... else`: take the link if it exists, otherwise leave the function.
+        let Some(link) = self.links.get_mut(id as usize) else {
+            return;
+        };
+        if !link.rtt_measured || sample < link.rtt {
+            link.rtt = sample;
+            link.rtt_measured = true;
+        }
+    }
+
+    /// Picks the link that would deliver a packet of `len` bytes soonest, and records that the
+    /// packet was sent on it. Returns the link ID, or None if no link is up.
+    pub fn choose(&mut self, len: usize, now: Instant) -> Option<u16> {
+        let mut best: Option<(u16, f64)> = None;
+        for (id, link) in self.links.iter_mut().enumerate() {
+            link.drain(now);
+            if !link.up {
+                continue; // never send on a link that is down
+            }
+            // Estimated arrival time in seconds: RTT/2 + queued/rate.
+            let arrival = link.rtt.as_secs_f64() / 2.0 + link.queued / link.rate;
+            // Keep this link if it is the first one or better than the best so far.
+            if best.is_none_or(|(_, best_arrival)| arrival < best_arrival) {
+                best = Some((id as u16, arrival));
+            }
+        }
+        let (id, _) = best?;
+        let link = &mut self.links[id as usize];
+        link.queued += (len + WIRE_OVERHEAD) as f64;
+        link.bytes_sent += len as u64;
+        Some(id)
+    }
+}
+
+// Clippy asks for this: a type with a `new()` that takes no arguments should also offer
+// `Default`, the standard way to build "an empty one".
+impl Default for Scheduler {
+    fn default() -> Self {
+        Scheduler::new()
+    }
+}
+
+impl LinkState {
+    /// Brings `queued` up to date: since the last update, the link has carried away
+    /// rate x elapsed bytes. It can't go below zero (an empty line stays empty).
+    fn drain(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last_drain).as_secs_f64();
+        self.queued = (self.queued - self.rate * elapsed).max(0.0);
+        self.last_drain = now;
+    }
+}
+
+/// Megabits per second -> bytes per second (1 megabit = 1 000 000 bits; 8 bits = 1 byte).
+fn mbit_to_bytes_per_sec(mbit: f64) -> f64 {
+    mbit * 1_000_000.0 / 8.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Two links like the ones in our test network:
+    /// link 0 = 50 Mbit/s with a 10 ms RTT, link 1 = 20 Mbit/s with a 40 ms RTT.
+    fn two_links(now: Instant) -> Scheduler {
+        let mut s = Scheduler::new();
+        s.add_link(50.0, now);
+        s.add_link(20.0, now);
+        s.rtt_sample(0, ms(10));
+        s.rtt_sample(1, ms(40));
+        s
+    }
+
+    #[test]
+    fn no_links_means_no_choice() {
+        assert_eq!(Scheduler::new().choose(1000, Instant::now()), None);
+    }
+
+    #[test]
+    fn idle_links_pick_the_shortest_rtt() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        assert_eq!(s.choose(1400, t), Some(0));
+    }
+
+    #[test]
+    fn a_full_fast_link_lets_the_slow_one_take_packets() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        // Send a burst of 100 packets at the same instant.
+        let mut counts = [0; 2];
+        for _ in 0..100 {
+            let id = s.choose(1400, t).unwrap();
+            counts[id as usize] += 1;
+        }
+        // Both links get used, and the faster one gets more.
+        assert!(counts[1] > 0, "slow link never used: {counts:?}");
+        assert!(counts[0] > counts[1], "fast link not preferred: {counts:?}");
+    }
+
+    #[test]
+    fn queued_bytes_drain_over_time() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        s.choose(1400, t);
+        // The queue holds the message plus the IP/UDP headers around it.
+        assert_eq!(s.link(0).unwrap().queued, 1428.0);
+        // 50 Mbit/s = 6.25 MB/s: after 1 ms, 6250 bytes could have left, so the line is empty.
+        s.choose(1400, t + ms(1));
+        assert_eq!(s.link(0).unwrap().queued, 1428.0); // drained to 0, then this packet added
+    }
+
+    #[test]
+    fn a_down_link_is_never_chosen() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        s.set_up(0, false);
+        for _ in 0..100 {
+            assert_eq!(s.choose(1400, t), Some(1));
+        }
+        s.set_up(1, false);
+        assert_eq!(s.choose(1400, t), None);
+    }
+
+    #[test]
+    fn rtt_keeps_the_smallest_sample() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        s.rtt_sample(0, ms(30)); // a busy moment: larger than 10 ms, ignored
+        assert_eq!(s.link(0).unwrap().rtt, ms(10));
+        s.rtt_sample(0, ms(8)); // smaller: kept
+        assert_eq!(s.link(0).unwrap().rtt, ms(8));
+    }
+
+    #[test]
+    fn first_sample_replaces_the_default() {
+        let t = Instant::now();
+        let mut s = Scheduler::new();
+        s.add_link(10.0, t);
+        s.rtt_sample(0, ms(500)); // larger than DEFAULT_RTT, but it is a real measurement
+        assert_eq!(s.link(0).unwrap().rtt, ms(500));
+    }
+}

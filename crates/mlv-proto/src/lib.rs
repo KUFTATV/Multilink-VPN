@@ -1,8 +1,20 @@
 // mlv-proto: code shared by mlv-client and mlv-server.
 //
 // Both programs use this same library, so they can never disagree about how packets look.
-// For now it only holds a helper that prints packets. In M4 and M5 it gets the real protocol:
-// our header, the reorder buffer, the anti-replay window and the encryption.
+// It is split into "modules", one file each. `pub mod x;` means "the file x.rs is part of this
+// library, and other crates may use it" (e.g. `mlv_proto::header::Header`).
+//
+// - header:    the 20-byte header in front of every message
+// - control:   the contents of control messages (probes, used to measure each link)
+// - reorder:   puts received messages back in order
+// - scheduler: picks the link each outgoing message is sent on
+//
+// M5 will add the anti-replay window and the encryption.
+
+pub mod control;
+pub mod header;
+pub mod reorder;
+pub mod scheduler;
 
 use std::net::Ipv4Addr;
 

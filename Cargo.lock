@@ -316,6 +316,7 @@ name = "mlv-client"
 version = "0.1.0"
 dependencies = [
  "mlv-proto",
+ "socket2",
  "tokio",
  "tun-rs",
 ]

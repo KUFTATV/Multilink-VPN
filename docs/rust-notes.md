@@ -110,3 +110,66 @@ showed up first.
 | feature | `#ifdef` build options of a library | Optional part of a library, switched on in `Cargo.toml` (e.g. tokio's `net`). | M3 |
 | `[workspace.dependencies]` + `x.workspace = true` | one shared `config.mk` | Declare a library's version and features once; each crate opts in. | M3 |
 | `Cargo.lock` | pinned library versions | Records the exact version of every library so every build uses the same ones; never edited by hand. | M3 |
+
+## Types, traits and modules (M4)
+
+| Rust term | C equivalent | One-line explanation | First seen |
+|-----------|--------------|----------------------|------------|
+| module, `mod x;` / `pub mod x;` | a `.c` file + its `.h` | Splits code into files; `pub` lets other crates use it (`mlv_proto::header::Header`). | M4 |
+| `struct` | `struct` | A type made of named fields. | M4 |
+| `impl Type { ... }` | functions taking `struct t *` | Groups the functions (methods) that belong to a type. | M4 |
+| `self`, `&self`, `&mut self` | the `struct t *this` argument | The value a method is called on: owned, borrowed read-only, or borrowed writable. | M4 |
+| `Self` | the struct's own name | Inside an `impl`, a short name for the type being implemented. | M4 |
+| associated const `Probe::LEN` | `#define PROBE_LEN 16` | A constant that belongs to a type. | M4 |
+| `enum` | `enum` | A type that is one of a fixed list of variants. | M4 |
+| enum with data, e.g. `TooShort(usize)` | tagged `union` + tag `enum` | Each variant can carry its own values; `match` tells them apart safely. | M4 |
+| `#[repr(u8)]` | `enum : uint8_t` | Stores each variant as the given number, so `x as u8` gives the wire value. | M4 |
+| `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` | hand-written print/copy/compare functions | Asks the compiler to write standard abilities: print with `{:?}`, copy, compare with `==`. | M4 |
+| trait | an interface / table of function pointers | A set of methods a type promises to have (e.g. `Display`, `Default`). | M4 |
+| `impl Trait for Type` | filling in the function table | Gives a type the methods a trait asks for. | M4 |
+| `Display` / `std::error::Error` | a `to_string`-style function | `Display` decides how `{}` prints a value; `Error` marks it as an error type. | M4 |
+| `Default` | an `init()` returning an empty value | The standard way to build "an empty one"; clippy wants it next to an argument-less `new()`. | M4 |
+| `-> !` (never type) | `noreturn` | The function never returns (here: it always calls `process::exit`). | M4 |
+| `type Slot = Option<Vec<u8>>;` | `typedef` | A new short name for an existing type. | M4 |
+
+## Values and collections (M4)
+
+| Rust term | C equivalent | One-line explanation | First seen |
+|-----------|--------------|----------------------|------------|
+| `Vec<T>` | `malloc`'d growable array | A list that can grow; owns its elements. | M4 |
+| `BTreeMap<K, V>` | a sorted tree (e.g. red-black) | Key-value map kept sorted by key; `first_key_value()` gives the smallest. | M4 |
+| `f64`, `as` casts | `double`, `(type)x` | 64-bit float; `as` converts between number types (may truncate). | M4 |
+| `to_be_bytes()` / `from_be_bytes()` | `htonl()` / `ntohl()` + `memcpy` | Number to big-endian bytes and back. | M4 |
+| `try_into()` | checked conversion | Converts a slice to a fixed-size array (or a big number to a smaller one); fails if it doesn't fit. | M4 |
+| `Option` helpers: `ok_or`, `get_or_insert`, `is_none_or`, `copied`, `flatten`, `get(..)` | `if (p == NULL) ...` checks | Small functions for working with "maybe a value" without writing `match` each time. | M4 |
+| `let Some(x) = ... else { return; };` | `if (!x) return;` | "let-else": unpack the value or leave right away. | M4 |
+| `while let Some(x) = ...` | `while ((x = next()) != NULL)` | Loop as long as the pattern matches. | M4 |
+| `.iter_mut().enumerate()` | `for (i = 0; i < n; i++) { T *p = &a[i]; }` | Walk a list with writable access and the position of each element. | M4 |
+| `collect()` into `Result<Vec<_>, _>` | loop that stops at the first error | Gathers results into a list, or gives the first error instead. | M4 |
+| `saturating_sub`, `saturating_duration_since` | `a > b ? a - b : 0` | Subtraction that stops at zero instead of wrapping around. | M4 |
+| `Instant`, `Duration` | `clock_gettime(CLOCK_MONOTONIC)`, `struct timespec` | A moment on a clock that never goes backwards, and a length of time. | M4 |
+| `split_once`, `parse`, `map_err` | `strchr`, `strtod`, converting error codes | Cut text at a character, read a number from text, change the error type. | M4 |
+| `write!(string, ...)` | `snprintf` appending to a buffer | Adds formatted text to a `String`. | M4 |
+
+## Sharing between tasks (M4)
+
+| Rust term | C equivalent | One-line explanation | First seen |
+|-----------|--------------|----------------------|------------|
+| `Mutex<T>`, `.lock()` | `pthread_mutex_t` + the data it protects | The data is inside the lock: you can only reach it by locking. | M4 |
+| lock guard | `pthread_mutex_unlock` at end of scope | `lock()` returns a guard; the lock is released when the guard goes away (end of statement or block). | M4 |
+| don't hold a lock across `.await` | don't sleep while holding a mutex | Other tasks would be stuck; for a std `Mutex` the compiler refuses it inside spawned tasks. | M4 |
+| `AtomicU64`, `fetch_add`, `Ordering::Relaxed` | `atomic_fetch_add` (C11 `<stdatomic.h>`) | A number several tasks can change at once without a lock; `fetch_add` returns the old value. | M4 |
+| `mpsc::channel` (Sender / Receiver) | a thread-safe queue / pipe | Tasks put messages in one end and another task takes them out of the other. | M4 |
+| `JoinSet` | an array of `pthread_t` | Holds many spawned tasks; `join_next()` waits for whichever finishes first. | M4 |
+| `time::interval`, `time::sleep_until` | `timerfd` | Tick every N ms; sleep until a given moment (both awaited, not blocking). | M4 |
+
+## Networking (M4)
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| big-endian / network byte order | `htons`, `htonl` | Most significant byte first; the usual order for numbers on networks. | M4 |
+| `SO_BINDTODEVICE` (`bind_device`) | `setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, ...)` | Ties a socket to one network card so its traffic uses that link. Needs root. | M4 |
+| non-blocking socket | `fcntl(fd, F_SETFL, O_NONBLOCK)` | Calls return at once instead of waiting; tokio needs this to do the waiting itself. | M4 |
+| RTT (round-trip time) | | Time for a message to go there and back; measured with probes. | M4 |
+| route `metric` | | Ranks several routes to the same address; the lower number wins. | M4 |
+| `tc qdisc ... netem rate X delay Y` | | Makes a card slower / delayed on purpose, to imitate a real connection. | M4 |
