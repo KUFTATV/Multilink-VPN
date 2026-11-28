@@ -9,6 +9,10 @@
 //   When it comes back, the client subtracts that time from its clock now: the result is how
 //   long the round trip took on that link (its RTT).
 //
+// - Nack (either direction): "these sequence numbers never arrived, please send them again".
+//   The other side keeps its last messages (history.rs) and sends the same encrypted bytes again,
+//   on another link. This hides a lossy link's losses from TCP (see reorder.rs).
+//
 // These payloads come right after the 20-byte header (see header.rs). Numbers are big-endian,
 // like the header.
 
@@ -29,6 +33,44 @@ pub struct Probe {
 pub struct ProbeAck {
     /// A copy of the probe's `sent_us`, sent back unchanged.
     pub echo_sent_us: u64,
+}
+
+/// Nack payload: a count (2 bytes), then that many sequence numbers (8 bytes each).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nack {
+    pub seqs: Vec<u64>,
+}
+
+impl Nack {
+    /// The most numbers in one Nack (2 + 64 x 8 = 514 bytes, well within one message).
+    pub const MAX_SEQS: usize = 64;
+
+    pub fn encode(&self) -> Vec<u8> {
+        let seqs = &self.seqs[..self.seqs.len().min(Nack::MAX_SEQS)];
+        let mut out = Vec::with_capacity(2 + 8 * seqs.len());
+        out.extend_from_slice(&(seqs.len() as u16).to_be_bytes());
+        for seq in seqs {
+            out.extend_from_slice(&seq.to_be_bytes());
+        }
+        out
+    }
+
+    /// Reads a Nack; None if it is cut short or lists more than MAX_SEQS numbers.
+    pub fn decode(payload: &[u8]) -> Option<Nack> {
+        let count = u16::from_be_bytes(payload.get(..2)?.try_into().unwrap()) as usize;
+        if count > Nack::MAX_SEQS {
+            return None;
+        }
+        let bytes = payload.get(2..2 + 8 * count)?;
+        // as_chunks::<8>() cuts the bytes into arrays of exactly 8 bytes: one per number.
+        let seqs = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_be_bytes(*c))
+            .collect();
+        Some(Nack { seqs })
+    }
 }
 
 impl Probe {
@@ -90,6 +132,24 @@ mod tests {
             echo_sent_us: 987_654_321,
         };
         assert_eq!(ProbeAck::decode(&ack.encode()), Some(ack));
+    }
+
+    #[test]
+    fn nack_round_trip() {
+        let nack = Nack {
+            seqs: vec![1, 42, u64::MAX],
+        };
+        assert_eq!(nack.encode().len(), 2 + 3 * 8);
+        assert_eq!(Nack::decode(&nack.encode()), Some(nack));
+    }
+
+    #[test]
+    fn bad_nacks_are_rejected() {
+        let mut cut = Nack { seqs: vec![1, 2] }.encode();
+        cut.pop(); // one byte short
+        assert_eq!(Nack::decode(&cut), None);
+        assert_eq!(Nack::decode(&[0xFF, 0xFF]), None); // claims 65535 numbers
+        assert_eq!(Nack::decode(&[]), None);
     }
 
     #[test]

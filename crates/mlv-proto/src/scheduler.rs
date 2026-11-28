@@ -18,6 +18,14 @@
 // slower link would deliver sooner; then the slow link gets some too. This is why the method
 // uses every link fully, instead of overloading the slow one as taking turns would.
 //
+// Queue limit: if even the best link already has more than MAX_QUEUE of data waiting, a new
+// packet is dropped here, at the tunnel's entrance, instead of being sent. That is on purpose:
+// TCP finds the right speed by noticing dropped packets and slowing down. Since we repair
+// losses *inside* the tunnel (loss recovery, see reorder.rs), TCP would otherwise never see a
+// drop: it would keep speeding up, every link's buffer would overflow, and the repairs would eat
+// the bandwidth (we measured exactly that). Dropping before a packet gets its sequence number
+// leaves no gap to repair, so TCP sees it. Repairs and control messages skip the limit.
+//
 // Like reorder.rs, this file has no network code and takes "now" as a parameter, so the logic
 // can be tested with made-up times.
 
@@ -30,6 +38,10 @@ pub const DEFAULT_RTT: Duration = Duration::from_millis(100);
 /// an IPv4 header (20 bytes) and a UDP header (8 bytes). Without counting them, the scheduler
 /// would think a link empties a little faster than it really does, and overfill it.
 pub const WIRE_OVERHEAD: usize = 28;
+
+/// The most data we let wait in a link (in time to send it) before dropping new packets at the
+/// tunnel's entrance (see the top of this file). It should be below the links' own buffers.
+pub const MAX_QUEUE: Duration = Duration::from_millis(30);
 
 /// What the scheduler knows about one link.
 #[derive(Debug, Clone)]
@@ -54,11 +66,16 @@ pub struct LinkState {
 pub struct Scheduler {
     /// One entry per link. The position in this list is the link's ID (0, 1, 2...).
     links: Vec<LinkState>,
+    /// Statistics: packets dropped at the entrance because every link was full (MAX_QUEUE).
+    pub queue_drops: u64,
 }
 
 impl Scheduler {
     pub fn new() -> Scheduler {
-        Scheduler { links: Vec::new() }
+        Scheduler {
+            links: Vec::new(),
+            queue_drops: 0,
+        }
     }
 
     /// Adds a link with the given rate in megabits per second; returns its link ID.
@@ -83,6 +100,17 @@ impl Scheduler {
     /// True if there are no links at all.
     pub fn is_empty(&self) -> bool {
         self.links.is_empty()
+    }
+
+    /// The shortest RTT among the links that are up (DEFAULT_RTT if none): about how long a
+    /// request and its answer take on the fastest link (used to time loss-recovery retries).
+    pub fn min_rtt(&self) -> Duration {
+        self.links
+            .iter()
+            .filter(|l| l.up)
+            .map(|l| l.rtt)
+            .min()
+            .unwrap_or(DEFAULT_RTT)
     }
 
     /// Read-only view of one link (for printing statistics).
@@ -119,9 +147,20 @@ impl Scheduler {
         }
     }
 
-    /// Picks the link that would deliver a packet of `len` bytes soonest, and records that the
-    /// packet was sent on it. Returns the link ID, or None if no link is up.
+    /// For a new packet: picks the link that would deliver `len` bytes soonest, and records that
+    /// the packet was sent on it. Returns None if no link is up, or if even the best link has
+    /// more than MAX_QUEUE waiting: then the caller drops the packet (see the top of the file).
     pub fn choose(&mut self, len: usize, now: Instant) -> Option<u16> {
+        self.pick(len, now, true)
+    }
+
+    /// For a repair or a control message: like `choose`, but never refused because of the queue
+    /// limit (a repair is holding up everything behind it, so it must go out at once).
+    pub fn choose_unlimited(&mut self, len: usize, now: Instant) -> Option<u16> {
+        self.pick(len, now, false)
+    }
+
+    fn pick(&mut self, len: usize, now: Instant, limit: bool) -> Option<u16> {
         let mut best: Option<(u16, f64)> = None;
         for (id, link) in self.links.iter_mut().enumerate() {
             link.drain(now);
@@ -137,6 +176,10 @@ impl Scheduler {
         }
         let (id, _) = best?;
         let link = &mut self.links[id as usize];
+        if limit && link.queued / link.rate > MAX_QUEUE.as_secs_f64() {
+            self.queue_drops += 1;
+            return None; // every link is full: drop it here, so TCP slows down
+        }
         link.queued += (len + WIRE_OVERHEAD) as f64;
         link.bytes_sent += len as u64;
         Some(id)
@@ -225,15 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn new_packets_are_dropped_when_every_link_is_full() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        // A big burst at one instant: both links fill up to MAX_QUEUE, then packets are refused.
+        let sent = (0..1000).filter(|_| s.choose(1400, t).is_some()).count();
+        assert!(sent < 1000);
+        assert_eq!(s.queue_drops, 1000 - sent as u64);
+        // Repairs still get through.
+        assert!(s.choose_unlimited(1400, t).is_some());
+        // Once the links have had time to send their data, new packets are accepted again.
+        assert!(s.choose(1400, t + ms(100)).is_some());
+    }
+
+    #[test]
     fn a_down_link_is_never_chosen() {
         let t = Instant::now();
         let mut s = two_links(t);
         s.set_up(0, false);
-        for _ in 0..100 {
-            assert_eq!(s.choose(1400, t), Some(1));
+        for i in 0..100 {
+            // One packet per millisecond: within link 1's rate, so the queue limit never applies.
+            assert_eq!(s.choose(1400, t + ms(i)), Some(1));
         }
         s.set_up(1, false);
-        assert_eq!(s.choose(1400, t), None);
+        assert_eq!(s.choose(1400, t + ms(100)), None);
     }
 
     #[test]

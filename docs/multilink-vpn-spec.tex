@@ -487,9 +487,10 @@ because the server uses the same algorithm for traffic going back to the client.
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-proto} (shared library)}}\\
 \code{src/lib.rs} & Entry point of the library: lists its modules; small helper that describes an IP packet for the logs.\\
 \code{src/header.rs} & The 20-byte header put in front of every message (type, flags, link ID, session ID, sequence number, timestamp), and its conversion to and from bytes. The sequence number lets the receiver restore the order of packets that overtook each other on links of different speeds.\\
-\code{src/reorder.rs} & Reorder buffer: holds messages that arrive early, releases them in sequence order, and skips a missing one after 50\,ms so a lost packet cannot block the tunnel.\\
-\code{src/scheduler.rs} & Earliest-delivery scheduler: for each outgoing message, picks the link with the smallest $\mathit{RTT}/2 + \mathit{queued}/\mathit{rate}$ and keeps track of each link's queue.\\
-\code{src/control.rs} & Contents of the control messages \code{PROBE} and \code{PROBE\_ACK}, used every 100\,ms to measure each link's round-trip time.\\
+\code{src/reorder.rs} & Reorder buffer: holds messages that arrive early, releases them in sequence order, lists the missing numbers to ask for again (loss recovery), and skips a missing one after 100\,ms so a lost packet cannot block the tunnel.\\
+\code{src/history.rs} & The last 8192 messages sent, so a lost one can be sent again: the same encrypted bytes, on the fastest link, when the receiver asks for it with a \code{NACK}.\\
+\code{src/scheduler.rs} & Earliest-delivery scheduler: for each outgoing message, picks the link with the smallest $\mathit{RTT}/2 + \mathit{queued}/\mathit{rate}$ and keeps track of each link's queue; drops a new packet at the entrance when every link already holds more than 30\,ms, so TCP still sees congestion.\\
+\code{src/control.rs} & Contents of the control messages: \code{PROBE} and \code{PROBE\_ACK} (every 100\,ms, to measure each link's round-trip time) and \code{NACK} (the sequence numbers to send again).\\
 \code{src/handshake.rs} & Noise IK handshake: client and server prove who they are with their X25519 key pairs and obtain one secret key per direction; key files and the replay-proof timestamp of \code{HANDSHAKE\_INIT}.\\
 \code{src/crypto.rs} & Encrypts and authenticates one message with ChaCha20-Poly1305 (nonce = sequence number, associated data = type + session ID + sequence).\\
 \code{src/replay.rs} & Anti-replay window: a 4096-bit bitmap of recently accepted sequence numbers, so a recorded message sent again is dropped.\\

@@ -180,6 +180,19 @@ showed up first.
 | `time::timeout(d, work)` | `poll()` with a timeout | Waits for `work` at most `d`; gives `Err` if the time ran out. | M5 |
 | `[profile.dev] opt-level` | `gcc -O1` | How much the compiler optimizes a build; `[profile.dev.package."*"]` sets it for libraries only. | M5 |
 
+## Loss recovery (after M6)
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| NACK ("negative acknowledgement") | | "This number never arrived, send it again"; the opposite of an ACK. | recovery |
+| head-of-line blocking | | One missing message holds up everything queued behind it (our reorder buffer, until it arrives). | recovery |
+| congestion signal | | A drop that tells TCP "too fast"; TCP needs it, so we drop at the tunnel entrance instead of hiding it. | recovery |
+| `BTreeMap::split_off(&k)` | | Cuts a sorted map in two: returns the entries >= k (we keep those, the rest are done). | recovery |
+| `BTreeMap::pop_first()` | | Removes and returns the smallest entry (the oldest message in the history). | recovery |
+| `slice.as_chunks::<8>()` | a loop over `p += 8` | Views bytes as fixed-size arrays of 8 (one `u64` each), plus a leftover part. | recovery |
+| `[a, b].into_iter().flatten().min()` | | Smallest of several `Option`s, ignoring the `None`s (the earliest of two deadlines). | recovery |
+| `iperf3 -u -R -b 20M` | | Measures a link with UDP at a fixed rate, server -> client, and reports the loss. | recovery |
+
 ## Failover (M6)
 
 | Term | C equivalent | One-line explanation | First seen |

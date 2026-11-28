@@ -11,11 +11,13 @@
 // - handshake: proves who client and server are, and gives the two session keys (Noise IK)
 // - crypto:    encrypts and checks one message (ChaCha20-Poly1305, nonce = sequence number)
 // - replay:    the anti-replay window, which refuses a message received twice
+// - history:   the last messages sent, so a lost one can be sent again (loss recovery)
 
 pub mod control;
 pub mod crypto;
 pub mod handshake;
 pub mod header;
+pub mod history;
 pub mod reorder;
 pub mod replay;
 pub mod scheduler;

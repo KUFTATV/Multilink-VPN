@@ -58,13 +58,15 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mlv_proto::control::{Probe, ProbeAck};
+use mlv_proto::control::{Nack, Probe, ProbeAck};
 use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
 use mlv_proto::handshake::{Initiator, KeyPair, parse_key, to_hex};
-use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType};
+use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType, set_link_id};
+use mlv_proto::history::SentHistory;
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
 use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
@@ -92,6 +94,8 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const LINK_TIMEOUT: Duration = Duration::from_millis(750);
 /// If no link at all brought a message for this long, we do a new handshake.
 const RECONNECT_AFTER: Duration = Duration::from_secs(3);
+/// Loss recovery: added to the fastest link's RTT to decide when a requested copy is late.
+const RETRY_MARGIN: Duration = Duration::from_millis(10);
 
 /// One link: its settings from the command line and its socket.
 struct Link {
@@ -113,6 +117,8 @@ struct Session {
     /// link (see header.rs). It starts at 0 for each session, which is safe because every
     /// session has new keys, so a (key, nonce) pair is still never used twice.
     next_seq: u64,
+    /// The last messages we sent, to send one again if the server says it never arrived.
+    history: SentHistory,
 }
 
 /// What all tasks share. It is created once and handed to every task inside an Arc.
@@ -132,6 +138,28 @@ struct Shared {
     links: Vec<Link>,
     /// When a valid message from the server last arrived on each link (for failover).
     last_heard: Mutex<Vec<Instant>>,
+    /// Reorder statistics for the stats line: (numbers skipped, messages that came too late).
+    reorder_stats: Mutex<(u64, u64)>,
+    /// Per-link receive statistics, to see which link loses messages or builds up delay.
+    link_rx: Mutex<Vec<LinkRx>>,
+    /// Loss recovery statistics: numbers we asked the server for, and messages we sent again
+    /// because the server asked us.
+    asked: AtomicU64,
+    resent: AtomicU64,
+}
+
+/// What we measure about the messages arriving on one link.
+#[derive(Clone, Default)]
+struct LinkRx {
+    /// Valid messages received on this link (compare with the server's "msgs" for the same link:
+    /// the difference is what the link lost).
+    msgs: u64,
+    /// Smallest (arrival time - send time) seen on this link, in ms. The two clocks have
+    /// different zeros, so the value itself means nothing, but the smallest one is "no queue".
+    delay_min_ms: Option<i64>,
+    /// Since the last stats line: the most a message waited beyond that smallest delay, i.e. the
+    /// longest time a message spent queued somewhere on the way.
+    queue_max_ms: i64,
 }
 
 impl Shared {
@@ -151,7 +179,36 @@ impl Shared {
             timestamp_ms: self.start.elapsed().as_millis() as u32,
         };
         session.next_seq += 1;
-        Some(session.send_cipher.seal(&header, payload))
+        let msg = session.send_cipher.seal(&header, payload);
+        // Keep a copy, in case the server tells us it never arrived.
+        session.history.record(header.seq, msg.clone());
+        Some(msg)
+    }
+
+    /// Loss recovery: the server asked for `seqs` again. Returns the copies to send, each with
+    /// the link that would deliver it soonest (a lost message holds up everything behind it).
+    /// The copies are the very same encrypted bytes (encrypt once per sequence number); only
+    /// the link ID changes.
+    fn resends(&self, seqs: &[u64]) -> Vec<(u16, Vec<u8>)> {
+        let copies: Vec<Vec<u8>> = {
+            let mut guard = self.session.lock().unwrap();
+            let Some(session) = guard.as_mut() else {
+                return Vec::new();
+            };
+            seqs.iter()
+                .filter_map(|&seq| session.history.take_resend(seq))
+                .collect()
+        };
+        let mut scheduler = self.scheduler.lock().unwrap();
+        let mut out = Vec::new();
+        for mut msg in copies {
+            if let Some(link) = scheduler.choose_unlimited(msg.len(), Instant::now()) {
+                set_link_id(&mut msg, link);
+                out.push((link, msg));
+            }
+        }
+        self.resent.fetch_add(out.len() as u64, Ordering::Relaxed);
+        out
     }
 
     /// Checks and decrypts a received message. None if it isn't for our session, is a replay,
@@ -260,6 +317,10 @@ async fn main() -> io::Result<()> {
         scheduler: Mutex::new(scheduler),
         links,
         last_heard: Mutex::new(vec![now; link_count]),
+        reorder_stats: Mutex::new((0, 0)),
+        link_rx: Mutex::new(vec![LinkRx::default(); link_count]),
+        asked: AtomicU64::new(0),
+        resent: AtomicU64::new(0),
     });
 
     // --- Start the link receivers first: they also bring us the handshake answer ---
@@ -300,7 +361,7 @@ async fn main() -> io::Result<()> {
     for id in 0..link_count as u16 {
         tasks.spawn(prober(Arc::clone(&shared), id));
     }
-    tasks.spawn(reorder_to_tun(dev, from_links));
+    tasks.spawn(reorder_to_tun(dev, from_links, Arc::clone(&shared)));
     tasks.spawn(link_monitor(
         Arc::clone(&shared),
         from_receivers,
@@ -391,6 +452,7 @@ async fn handshake(
                         recv_cipher: Cipher::new(&keys.recv),
                         replay: ReplayWindow::new(),
                         next_seq: 0,
+                        history: SentHistory::new(),
                     });
                 }
                 Err(e) => eprintln!("client: bad handshake answer: {e}"),
@@ -476,6 +538,17 @@ async fn link_receiver(
         };
         // A valid message proves this link works (for failover).
         shared.last_heard.lock().unwrap()[id as usize] = Instant::now();
+        // Per-link statistics: count it, and see how long it waited compared to the fastest
+        // message ever seen on this link (the header's timestamp is the server's send time).
+        {
+            let delay = shared.start.elapsed().as_millis() as i64 - i64::from(header.timestamp_ms);
+            let mut rx = shared.link_rx.lock().unwrap();
+            let r = &mut rx[id as usize];
+            r.msgs += 1;
+            let min = r.delay_min_ms.map_or(delay, |m| m.min(delay));
+            r.delay_min_ms = Some(min);
+            r.queue_max_ms = r.queue_max_ms.max(delay - min);
+        }
 
         let slot = match header.msg_type {
             // A packet for Linux: it goes through the reorder buffer.
@@ -488,6 +561,15 @@ async fn link_receiver(
                     shared.scheduler.lock().unwrap().rtt_sample(id, rtt);
                 }
                 None // no packet, but it still fills its place in the order
+            }
+            // Loss recovery: the server says these numbers never arrived: send them again.
+            MsgType::Nack => {
+                if let Some(nack) = Nack::decode(&payload) {
+                    for (link_id, msg) in shared.resends(&nack.seqs) {
+                        let _ = shared.links[link_id as usize].sock.send(&msg).await;
+                    }
+                }
+                None
             }
             // The server never sends these after the handshake; they just fill their place.
             MsgType::Probe | MsgType::HandshakeInit | MsgType::HandshakeResp => None,
@@ -542,21 +624,33 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
 async fn reorder_to_tun(
     dev: Arc<AsyncDevice>,
     mut from_links: mpsc::Receiver<Inbound>,
+    shared: Arc<Shared>,
 ) -> io::Result<()> {
-    let mut reorder = ReorderBuffer::new(REORDER_TIMEOUT);
+    // The time we wait for a missing message. MLV_REORDER_MS=<milliseconds> overrides it, to
+    // experiment on real links (4G delays jump around much more than our test cables').
+    let timeout = env::var("MLV_REORDER_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(REORDER_TIMEOUT);
+    println!("client: reorder timeout {} ms", timeout.as_millis());
+    let mut reorder = ReorderBuffer::new(timeout);
     loop {
-        // If a gap is waiting to be filled, we must also wake up at its deadline. With no gap,
-        // a deadline one hour away simply never fires before the next message arrives.
-        let deadline = reorder
-            .deadline()
+        // If a gap is waiting to be filled, we must also wake up at its deadline, and when a
+        // missing number becomes due for asking. With neither, a deadline one hour away simply
+        // never fires before the next message arrives.
+        let deadline = [reorder.deadline(), reorder.next_request_time()]
+            .into_iter()
+            .flatten()
+            .min()
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
 
-        // Wait for whichever comes first: a new message, or the gap's deadline.
+        // Wait for whichever comes first: a new message, or the next deadline.
         let ready = tokio::select! {
             received = from_links.recv() => match received {
                 Some(Inbound::NewSession) => {
                     // The server counts its messages from 0 again in the new session.
-                    reorder = ReorderBuffer::new(REORDER_TIMEOUT);
+                    reorder = ReorderBuffer::new(timeout);
                     Vec::new()
                 }
                 Some(Inbound::Message(seq, slot)) => reorder.push(seq, slot, Instant::now()),
@@ -567,8 +661,30 @@ async fn reorder_to_tun(
             }
         };
 
+        *shared.reorder_stats.lock().unwrap() = (reorder.skipped, reorder.late);
         for packet in ready {
             dev.send(&packet).await?;
+        }
+
+        // Loss recovery: ask the server again for numbers missing for NACK_DELAY or more, and
+        // ask again if the copy hasn't come one round trip (+ 10 ms margin) later.
+        let retry = shared.scheduler.lock().unwrap().min_rtt() + RETRY_MARGIN;
+        let seqs = reorder.to_request(Instant::now(), retry, Nack::MAX_SEQS);
+        if !seqs.is_empty() {
+            let payload = Nack { seqs }.encode();
+            let len = HEADER_LEN + payload.len() + TAG_LEN;
+            let link = shared
+                .scheduler
+                .lock()
+                .unwrap()
+                .choose_unlimited(len, Instant::now());
+            if let Some(link_id) = link
+                && let Some(msg) = shared.seal(MsgType::Nack, link_id, 0, &payload)
+            {
+                let n = (payload.len() - 2) / 8; // how many numbers it asks for
+                shared.asked.fetch_add(n as u64, Ordering::Relaxed);
+                let _ = shared.links[link_id as usize].sock.send(&msg).await;
+            }
         }
     }
 }
@@ -583,20 +699,33 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
         let mut line = String::from("client:");
         {
             let scheduler = shared.scheduler.lock().unwrap();
+            let mut rx = shared.link_rx.lock().unwrap();
             for (id, link) in shared.links.iter().enumerate() {
                 if let Some(state) = scheduler.link(id as u16) {
                     // write! adds formatted text to a String (like format!, but appending).
                     let _ = write!(
                         line,
-                        "  [{}] rtt {:.1} ms, sent {:.1} MB{}",
+                        "  [{}] rtt {:.1} ms, sent {:.1} MB, rx {} msgs, queue up to {} ms{}",
                         link.config.card,
                         state.rtt.as_secs_f64() * 1000.0,
                         state.bytes_sent as f64 / 1_000_000.0,
+                        rx[id].msgs,
+                        rx[id].queue_max_ms,
                         if state.up { "" } else { " (down)" }
                     );
+                    rx[id].queue_max_ms = 0; // start a new 2-second window
                 }
             }
+            // Packets dropped at the tunnel's entrance because every link was full (MAX_QUEUE).
+            let _ = write!(line, "  entry drops {}", scheduler.queue_drops);
         }
+        let (skipped, late) = *shared.reorder_stats.lock().unwrap();
+        let _ = write!(
+            line,
+            "  reorder: skipped {skipped}, late {late}  recovery: asked {}, resent {}",
+            shared.asked.load(Ordering::Relaxed),
+            shared.resent.load(Ordering::Relaxed)
+        );
         println!("{line}");
     }
 }

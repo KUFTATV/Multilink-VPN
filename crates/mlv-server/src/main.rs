@@ -47,10 +47,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mlv_proto::control::{Probe, ProbeAck};
+use mlv_proto::control::{Nack, Probe, ProbeAck};
 use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
 use mlv_proto::handshake::{Incoming, KeyPair, parse_key, random_session_id, to_hex};
-use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType};
+use mlv_proto::header::{FLAG_NOT_HEARING, HEADER_LEN, Header, MsgType, set_link_id};
+use mlv_proto::history::SentHistory;
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
 use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
@@ -77,6 +78,9 @@ const DEFAULT_RATE_MBIT: f64 = 1.0;
 /// How often the statistics line is printed.
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Loss recovery: added to the fastest link's RTT to decide when a requested copy is late.
+const RETRY_MARGIN: Duration = Duration::from_millis(10);
+
 /// How often we check whether each link is still alive (the spec's keepalive interval).
 const CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -102,11 +106,16 @@ struct Session {
     last_heard: Vec<Instant>,
     /// Whether the client hears us on each link (false if its last probe had FLAG_NOT_HEARING).
     client_hears: Vec<bool>,
+    /// Messages sent on each link (data and probe answers), to compare with what the client
+    /// received on that link: the difference is what the link lost.
+    msgs_sent: Vec<u64>,
     /// Our scheduler for traffic going back to the client.
     scheduler: Scheduler,
     /// The next sequence number for our messages to this client (one counter for every
     /// message type and link, as in the client). Starts at 0 for every new session.
     next_seq: u64,
+    /// The last messages we sent, to send one again if the client says it never arrived.
+    history: SentHistory,
 }
 
 impl Session {
@@ -119,8 +128,10 @@ impl Session {
             link_addrs: Vec::new(),
             last_heard: Vec::new(),
             client_hears: Vec::new(),
+            msgs_sent: Vec::new(),
             scheduler: Scheduler::new(),
             next_seq: 0,
+            history: SentHistory::new(),
         }
     }
 
@@ -134,6 +145,7 @@ impl Session {
             self.link_addrs.push(None);
             self.last_heard.push(now);
             self.client_hears.push(true);
+            self.msgs_sent.push(0);
         }
         self.last_heard[link_id as usize] = now;
         let known = &mut self.link_addrs[link_id as usize];
@@ -170,18 +182,52 @@ impl Session {
         }
     }
 
-    /// Builds the header for our next message to the client on link `link_id`.
-    fn next_header(&mut self, msg_type: MsgType, link_id: u16, start: Instant) -> Header {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        Header {
+    /// Builds our next message to the client on link `link_id`: takes the next sequence
+    /// number, encrypts `payload` (once for this number), keeps a copy in the history (in case
+    /// it gets lost) and counts it for the link's statistics.
+    fn seal(&mut self, msg_type: MsgType, link_id: u16, start: Instant, payload: &[u8]) -> Vec<u8> {
+        let header = Header {
             msg_type,
             flags: 0,
             link_id,
             session_id: self.id,
-            seq,
+            seq: self.next_seq,
             timestamp_ms: start.elapsed().as_millis() as u32,
+        };
+        self.next_seq += 1;
+        let msg = self.send_cipher.seal(&header, payload);
+        self.history.record(header.seq, msg.clone());
+        self.msgs_sent[link_id as usize] += 1;
+        msg
+    }
+
+    /// The client's address on link `link_id`, if we know it.
+    fn addr(&self, link_id: u16) -> Option<SocketAddr> {
+        // flatten(): the address is an Option inside an Option (link known? address known?);
+        // this turns it into one Option.
+        self.link_addrs.get(link_id as usize).copied().flatten()
+    }
+
+    /// Loss recovery: the client asked for `seqs` again. Returns the copies to send, each with
+    /// the address to send it to, on the link that would deliver it soonest (a lost message
+    /// holds up everything behind it). The copies are the very same encrypted bytes; only the
+    /// link ID in the header changes.
+    fn resends(&mut self, seqs: &[u64], now: Instant) -> Vec<(Vec<u8>, SocketAddr)> {
+        let mut out = Vec::new();
+        for &seq in seqs {
+            let Some(mut msg) = self.history.take_resend(seq) else {
+                continue; // forgotten, or already sent again once
+            };
+            let link = self.scheduler.choose_unlimited(msg.len(), now);
+            if let Some(link) = link
+                && let Some(addr) = self.addr(link)
+            {
+                set_link_id(&mut msg, link);
+                self.msgs_sent[link as usize] += 1;
+                out.push((msg, addr));
+            }
         }
+        out
     }
 }
 
@@ -195,6 +241,10 @@ struct Shared {
     session: Mutex<Option<Session>>,
     /// Messages dropped because they failed decryption or were replays (shown in the stats).
     rejected: AtomicU64,
+    /// Loss recovery statistics: numbers we asked the client for, and messages we sent again
+    /// because the client asked us.
+    asked: AtomicU64,
+    resent: AtomicU64,
 }
 
 /// The server's keys and the clients it lets in.
@@ -266,6 +316,8 @@ async fn main() -> io::Result<()> {
         start: Instant::now(),
         session: Mutex::new(None),
         rejected: AtomicU64::new(0),
+        asked: AtomicU64::new(0),
+        resent: AtomicU64::new(0),
     });
     println!("server: TUN mlv0 = 10.8.0.1, listening on {listen}");
     println!(
@@ -278,7 +330,11 @@ async fn main() -> io::Result<()> {
     let (to_reorder, from_net) = mpsc::channel::<Inbound>(1024);
     let mut tasks = JoinSet::new();
     tasks.spawn(net_receiver(Arc::clone(&shared), identity, to_reorder));
-    tasks.spawn(reorder_to_tun(Arc::clone(&dev), from_net));
+    tasks.spawn(reorder_to_tun(
+        Arc::clone(&dev),
+        from_net,
+        Arc::clone(&shared),
+    ));
     tasks.spawn(tun_to_links(dev, Arc::clone(&shared)));
     tasks.spawn(print_stats(Arc::clone(&shared)));
     tasks.spawn(link_monitor(Arc::clone(&shared)));
@@ -403,7 +459,7 @@ async fn net_receiver(
         // Everything that needs the session happens inside this block, while we hold the lock.
         // We only work out what to do here; the actual sending (which uses .await) happens
         // after the block, once the lock has been released.
-        let (payload, probe_answer) = {
+        let (payload, probe_answer, resends) = {
             let mut guard = shared.session.lock().unwrap();
             // Only messages for the current session; everything else is dropped.
             let Some(session) = guard.as_mut().filter(|s| s.id == header.session_id) else {
@@ -449,16 +505,34 @@ async fn net_receiver(
                 let ack = ProbeAck {
                     echo_sent_us: probe.sent_us,
                 };
-                let ack_header =
-                    session.next_header(MsgType::ProbeAck, header.link_id, shared.start);
-                probe_answer = Some(session.send_cipher.seal(&ack_header, &ack.encode()));
+                probe_answer = Some(session.seal(
+                    MsgType::ProbeAck,
+                    header.link_id,
+                    shared.start,
+                    &ack.encode(),
+                ));
             }
-            (payload, probe_answer)
+
+            // Loss recovery: the client says these numbers never arrived: prepare the copies.
+            let resends = match header.msg_type {
+                MsgType::Nack => Nack::decode(&payload)
+                    .map(|nack| session.resends(&nack.seqs, now))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            (payload, probe_answer, resends)
         }; // <- the lock is released here
 
         // Answer the probe on the same link it came from.
         if let Some(msg) = probe_answer {
             let _ = shared.sock.send_to(&msg, from).await;
+        }
+        // Send the copies the client asked for.
+        shared
+            .resent
+            .fetch_add(resends.len() as u64, Ordering::Relaxed);
+        for (msg, addr) in resends {
+            let _ = shared.sock.send_to(&msg, addr).await;
         }
 
         // Pass the message on, in arrival order, to the reorder task.
@@ -480,12 +554,16 @@ async fn net_receiver(
 async fn reorder_to_tun(
     dev: Arc<AsyncDevice>,
     mut from_net: mpsc::Receiver<Inbound>,
+    shared: Arc<Shared>,
 ) -> io::Result<()> {
     let mut reorder = ReorderBuffer::new(REORDER_TIMEOUT);
     loop {
-        // Wake up at the gap's deadline if there is one (see the client for details).
-        let deadline = reorder
-            .deadline()
+        // Wake up at the gap's deadline, or when a missing number becomes due for asking
+        // (see the client for details).
+        let deadline = [reorder.deadline(), reorder.next_request_time()]
+            .into_iter()
+            .flatten()
+            .min()
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
 
         let ready = tokio::select! {
@@ -505,6 +583,36 @@ async fn reorder_to_tun(
 
         for packet in ready {
             dev.send(&packet).await?;
+        }
+
+        // Loss recovery: ask the client again for numbers missing for NACK_DELAY or more, and
+        // ask again if the copy hasn't come one round trip (+ 10 ms margin) later.
+        let retry = {
+            let guard = shared.session.lock().unwrap();
+            guard
+                .as_ref()
+                .map_or(RETRY_MARGIN, |s| s.scheduler.min_rtt() + RETRY_MARGIN)
+        };
+        let seqs = reorder.to_request(Instant::now(), retry, Nack::MAX_SEQS);
+        if !seqs.is_empty() {
+            let count = seqs.len() as u64;
+            let payload = Nack { seqs }.encode();
+            let len = HEADER_LEN + payload.len() + TAG_LEN;
+            let target = {
+                let mut guard = shared.session.lock().unwrap();
+                guard.as_mut().and_then(|session| {
+                    let link = session.scheduler.choose_unlimited(len, Instant::now())?;
+                    let addr = session.addr(link)?;
+                    Some((
+                        session.seal(MsgType::Nack, link, shared.start, &payload),
+                        addr,
+                    ))
+                })
+            };
+            if let Some((msg, addr)) = target {
+                shared.asked.fetch_add(count, Ordering::Relaxed);
+                let _ = shared.sock.send_to(&msg, addr).await;
+            }
         }
     }
 }
@@ -527,12 +635,8 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
                 Some(session) => match session.scheduler.choose(len, Instant::now()) {
                     None => None, // no usable link
                     Some(link_id) => {
-                        let header = session.next_header(MsgType::Data, link_id, shared.start);
-                        let msg = session.send_cipher.seal(&header, &packet[..n]);
-                        // flatten(): the link's address is an Option inside an Option
-                        // (link known? address known?); this turns it into one Option.
-                        let addr = session.link_addrs.get(link_id as usize).copied().flatten();
-                        addr.map(|addr| (msg, addr))
+                        let msg = session.seal(MsgType::Data, link_id, shared.start, &packet[..n]);
+                        session.addr(link_id).map(|addr| (msg, addr))
                     }
                 },
             }
@@ -561,19 +665,24 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
                 if let Some(state) = session.scheduler.link(id) {
                     let _ = write!(
                         line,
-                        "  [link {id}] rtt {:.1} ms, rate {:.0} Mbit/s, sent {:.1} MB{}",
+                        "  [link {id}] rtt {:.1} ms, rate {:.0} Mbit/s, sent {:.1} MB, {} msgs{}",
                         state.rtt.as_secs_f64() * 1000.0,
                         state.rate * 8.0 / 1_000_000.0,
                         state.bytes_sent as f64 / 1_000_000.0,
+                        session.msgs_sent[id as usize],
                         if state.up { "" } else { " (down)" }
                     );
                 }
             }
+            // Packets dropped at the tunnel's entrance because every link was full (MAX_QUEUE).
+            let _ = write!(line, "  entry drops {}", session.scheduler.queue_drops);
         }
         let _ = write!(
             line,
-            "  rejected {}",
-            shared.rejected.load(Ordering::Relaxed)
+            "  rejected {}  recovery: asked {}, resent {}",
+            shared.rejected.load(Ordering::Relaxed),
+            shared.asked.load(Ordering::Relaxed),
+            shared.resent.load(Ordering::Relaxed)
         );
         println!("{line}");
     }

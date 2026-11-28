@@ -60,6 +60,9 @@ pub enum MsgType {
     HandshakeInit = 4,
     /// Server -> client: the handshake answer; its header carries the new session ID.
     HandshakeResp = 5,
+    /// Either direction: "these sequence numbers never arrived, please send them again"
+    /// (loss recovery, see control.rs).
+    Nack = 6,
 }
 
 impl MsgType {
@@ -71,6 +74,7 @@ impl MsgType {
             3 => Some(MsgType::ProbeAck),
             4 => Some(MsgType::HandshakeInit),
             5 => Some(MsgType::HandshakeResp),
+            6 => Some(MsgType::Nack),
             _ => None,
         }
     }
@@ -108,6 +112,15 @@ impl fmt::Display for HeaderError {
 
 // Marks HeaderError as a proper error type, so it works with the rest of Rust's error handling.
 impl std::error::Error for HeaderError {}
+
+/// Changes the link ID inside an already-built (and encrypted) message. The link ID is a
+/// per-copy field, outside the encryption's protected data (crypto.rs), so this doesn't break the
+/// tag: it is how a message is re-sent on another link without encrypting it again.
+pub fn set_link_id(msg: &mut [u8], link_id: u16) {
+    if msg.len() >= HEADER_LEN {
+        msg[2..4].copy_from_slice(&link_id.to_be_bytes());
+    }
+}
 
 impl Header {
     /// Turns the header into its 20 bytes, in the layout shown at the top of this file.
@@ -184,6 +197,20 @@ mod tests {
         let mut msg = example().encode().to_vec();
         msg.extend_from_slice(b"some packet bytes");
         assert_eq!(Header::decode(&msg), Ok(example()));
+    }
+
+    #[test]
+    fn set_link_id_changes_only_the_link_id() {
+        let mut bytes = example().encode().to_vec();
+        set_link_id(&mut bytes, 7);
+        let header = Header::decode(&bytes).unwrap();
+        assert_eq!(
+            header,
+            Header {
+                link_id: 7,
+                ..example()
+            }
+        );
     }
 
     #[test]

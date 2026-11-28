@@ -18,13 +18,16 @@
 #   7. the server really sent the download over both links            (traffic was split)
 #   8. a ping's contents can't be read on the cable                   (encryption works)
 #   9. a recorded message sent again is dropped by the server         (anti-replay works)
-#  10. a ping keeps going while link A dies                           (failover works)
-#  11. link A is taken back into use when it comes back               (links are re-added)
-#  12. after a server restart, the client reconnects by itself        (reconnect works)
+#  10. with 3% of packets lost on link A, the download keeps >= 40%   (loss recovery works)
+#      of its loss-free speed (a real home Wi-Fi lost 2-5% at times;
+#      before loss recovery this was 4%: 48 -> 2 Mbit/s)
+#  11. a ping keeps going while link A dies                           (failover works)
+#  12. link A is taken back into use when it comes back               (links are re-added)
+#  13. after a server restart, the client reconnects by itself        (reconnect works)
 #   Then the same download with the client using one link at a time:
-#  13. two links are faster than the fastest single link              (aggregation helps)
-#  14. two links reach at least 80% of the two single speeds added up (the spec's target)
-#  15. a client whose key isn't allowed gets no answer                (authentication works)
+#  14. two links are faster than the fastest single link              (aggregation helps)
+#  15. two links reach at least 80% of the two single speeds added up (the spec's target)
+#  16. a client whose key isn't allowed gets no answer                (authentication works)
 #
 # The real Internet can't be reached from the sandbox (that would need root on WSL itself),
 # so a small web server plays "the Internet" at 10.98.0.1, where WSL normally is.
@@ -292,14 +295,43 @@ else
   fail "a recorded message sent again is dropped (rejected '${REJECTED_BEFORE}' -> '${REJECTED_AFTER}')"
 fi
 
+# set_cable_a "<extra netem options>": changes cable A in both directions, e.g. "loss 3%".
+set_cable_a() {
+  ip netns exec mlv-client tc qdisc change dev veth-cli root netem rate 50mbit delay 5ms limit 200 $1
+  ip netns exec mlv-server tc qdisc change dev veth-srv root netem rate 50mbit delay 5ms limit 200 $1
+}
+
+# Loss recovery: netem drops 3% of cable A's packets at random, in both directions. Without
+# recovery, TCP sees every loss and slows the whole download (a real test went from ~50 to
+# ~14 Mbit/s that way). With it, the receiver asks for each missing message (NACK) and the
+# sender sends it again on cable C, so TCP should hardly notice.
+set_cable_a "loss 3%"
+if [ "${MLV_DEBUG_TCP:-0}" = 1 ]; then
+  # Debug: watch the web server's TCP connection (the sender) during the download.
+  nstat -n > /dev/null
+  ( for i in 1 2 3 4 5 6; do sleep 1.5; ss -tin "sport = :8000" | grep -oE 'rtt:[0-9./]+|cwnd:[0-9]+|retrans:[0-9/]+|reordering:[0-9]+|bytes_retrans:[0-9]+' | tr '\n' ' '; echo; done ) > "$WORK/tcp-debug.log" 2>&1 &
+  SAMPLER=$!
+fi
+read -r CODE_LOSS SPEED_LOSS <<< "$(download loss)"
+if [ "${MLV_DEBUG_TCP:-0}" = 1 ]; then
+  wait "$SAMPLER"
+  echo "      TCP sender during the 3% loss download:"; sed 's/^/        /' "$WORK/tcp-debug.log"
+  nstat | grep -E 'TcpRetransSegs|TCPSACKReorder|TCPLossProbes|TCPFastRetrans|TCPTimeouts|TCPSpuriousRTOs|TCPDSACKRecv' | sed 's/^/        /'
+fi
+set_cable_a ""
+sleep 2.2 # one more statistics line
+RECOVERY="$(grep '^client:' "$WORK/client-both.log" | tail -1 | grep -o 'recovery: .*')"
+LOSS_PERCENT="$(awk -v l="$SPEED_LOSS" -v b="$SPEED_BOTH" 'BEGIN { if (b > 0) printf "%.0f", 100 * l / b; else print 0 }')"
+if [ "$CODE_LOSS" = 200 ] && [ "$LOSS_PERCENT" -ge 40 ]; then
+  pass "with 3% loss on link A: $SPEED_LOSS Mbit/s, $LOSS_PERCENT% of the loss-free speed ($RECOVERY)"
+else
+  fail "with 3% loss on link A: '$SPEED_LOSS' Mbit/s, $LOSS_PERCENT% of the loss-free speed ($RECOVERY)"
+fi
+
 # Failover: "kill" cable A in both directions with netem's "loss 100%" (every packet is lost,
 # like a Wi-Fi that drops out), while pinging 5 times a second for 5 seconds. Without failover,
 # every ping sent over link A would be lost from then on; with it, only those in the first
 # ~750 ms (before the link is declared down) are lost.
-set_cable_a() { # set_cable_a "<extra netem options>"
-  ip netns exec mlv-client tc qdisc change dev veth-cli root netem rate 50mbit delay 5ms limit 200 $1
-  ip netns exec mlv-server tc qdisc change dev veth-srv root netem rate 50mbit delay 5ms limit 200 $1
-}
 ip netns exec mlv-client ping -c 25 -i 0.2 -W 2 10.8.0.1 > "$WORK/ping4.log" 2>&1 &
 PING_PID=$!
 sleep 1
