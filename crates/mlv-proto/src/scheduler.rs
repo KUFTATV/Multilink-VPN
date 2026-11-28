@@ -26,6 +26,12 @@
 // the bandwidth (we measured exactly that). Dropping before a packet gets its sequence number
 // leaves no gap to repair, so TCP sees it. Repairs and control messages skip the limit.
 //
+// Rate adaptation: the rates given on the command line are only a ceiling. A real link's speed
+// changes all the time (4G especially), and if we send faster than it can carry, the data waits
+// in buffers inside the network: on our real 4G link, up to 400 ms. The receiver measures that
+// waiting time per link and reports it (in the probes, see control.rs), and `adapt` lowers the
+// link's rate when it is too long and raises it again (up to the ceiling) when it is short.
+//
 // Like reorder.rs, this file has no network code and takes "now" as a parameter, so the logic
 // can be tested with made-up times.
 
@@ -43,11 +49,26 @@ pub const WIRE_OVERHEAD: usize = 28;
 /// tunnel's entrance (see the top of this file). It should be below the links' own buffers.
 pub const MAX_QUEUE: Duration = Duration::from_millis(30);
 
+/// Rate adaptation (see `adapt`): above this measured queue, the link is getting more than it can
+/// carry, so its rate goes down. It is above MAX_QUEUE: when our rate is right, the real queue is
+/// at most the MAX_QUEUE we allow, so only a wrong (too high) rate pushes it past this.
+pub const QUEUE_HIGH: Duration = Duration::from_millis(50);
+/// Below this measured queue, the link could take more: its rate goes up (up to its ceiling).
+pub const QUEUE_LOW: Duration = Duration::from_millis(15);
+/// How much the rate goes down (x 0.85) or up (x 1.05) per report (one report every 100 ms).
+const DECREASE: f64 = 0.85;
+const INCREASE: f64 = 1.05;
+/// The rate never goes below this (bytes per second; 0.5 Mbit/s), so a link always gets some
+/// traffic and can show that it got better.
+const MIN_RATE: f64 = 62_500.0;
+
 /// What the scheduler knows about one link.
 #[derive(Debug, Clone)]
 pub struct LinkState {
-    /// Bytes per second the link can carry.
+    /// Bytes per second we think the link can carry right now (adapted, see `adapt`).
     pub rate: f64,
+    /// The most it can ever carry: the rate from the command line (bytes per second).
+    pub max_rate: f64,
     /// Smallest round-trip time measured so far (see `rtt_sample`).
     pub rtt: Duration,
     /// Whether any RTT has been measured yet.
@@ -82,6 +103,7 @@ impl Scheduler {
     pub fn add_link(&mut self, rate_mbit: f64, now: Instant) -> u16 {
         self.links.push(LinkState {
             rate: mbit_to_bytes_per_sec(rate_mbit),
+            max_rate: mbit_to_bytes_per_sec(rate_mbit),
             rtt: DEFAULT_RTT,
             rtt_measured: false,
             queued: 0.0,
@@ -118,10 +140,28 @@ impl Scheduler {
         self.links.get(id as usize)
     }
 
-    /// Changes a link's rate (in megabits per second).
-    pub fn set_rate(&mut self, id: u16, rate_mbit: f64) {
+    /// Sets a link's ceiling (in megabits per second). When the ceiling changes, the current
+    /// rate starts again from it; otherwise the adapted rate is kept.
+    pub fn set_max_rate(&mut self, id: u16, rate_mbit: f64) {
         if let Some(link) = self.links.get_mut(id as usize) {
-            link.rate = mbit_to_bytes_per_sec(rate_mbit);
+            let max_rate = mbit_to_bytes_per_sec(rate_mbit);
+            if max_rate != link.max_rate {
+                link.max_rate = max_rate;
+                link.rate = max_rate;
+            }
+        }
+    }
+
+    /// Rate adaptation, called with each measured queue report for link `id`: a long queue
+    /// means we send faster than the link carries right now (go down), a short one means it
+    /// could take more (go up, never past the ceiling).
+    pub fn adapt(&mut self, id: u16, queue: Duration) {
+        if let Some(link) = self.links.get_mut(id as usize) {
+            if queue > QUEUE_HIGH {
+                link.rate = (link.rate * DECREASE).max(MIN_RATE);
+            } else if queue < QUEUE_LOW {
+                link.rate = (link.rate * INCREASE).min(link.max_rate);
+            }
         }
     }
 
@@ -279,6 +319,42 @@ mod tests {
         assert!(s.choose_unlimited(1400, t).is_some());
         // Once the links have had time to send their data, new packets are accepted again.
         assert!(s.choose(1400, t + ms(100)).is_some());
+    }
+
+    #[test]
+    fn rate_goes_down_on_long_queues_and_back_up_to_the_ceiling() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        let ceiling = s.link(0).unwrap().max_rate;
+        s.adapt(0, ms(80)); // queue too long
+        assert_eq!(s.link(0).unwrap().rate, ceiling * 0.85);
+        s.adapt(0, ms(30)); // in between: no change
+        assert_eq!(s.link(0).unwrap().rate, ceiling * 0.85);
+        for _ in 0..20 {
+            s.adapt(0, ms(5)); // short queue: back up...
+        }
+        assert_eq!(s.link(0).unwrap().rate, ceiling); // ...but never above the ceiling
+    }
+
+    #[test]
+    fn rate_never_drops_below_the_minimum() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        for _ in 0..200 {
+            s.adapt(1, ms(500));
+        }
+        assert_eq!(s.link(1).unwrap().rate, MIN_RATE);
+    }
+
+    #[test]
+    fn a_new_ceiling_resets_the_rate() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        s.adapt(0, ms(80));
+        s.set_max_rate(0, 50.0); // same ceiling: the adapted rate is kept
+        assert!(s.link(0).unwrap().rate < s.link(0).unwrap().max_rate);
+        s.set_max_rate(0, 40.0); // new ceiling: start again from it
+        assert_eq!(s.link(0).unwrap().rate, 5_000_000.0);
     }
 
     #[test]

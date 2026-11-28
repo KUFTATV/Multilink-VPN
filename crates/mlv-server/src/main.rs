@@ -494,8 +494,13 @@ async fn net_receiver(
                     header.flags & FLAG_NOT_HEARING == 0;
                 let rate_mbit = f64::from(probe.rate_kbit) / 1000.0;
                 if rate_mbit > 0.0 {
-                    session.scheduler.set_rate(header.link_id, rate_mbit);
+                    session.scheduler.set_max_rate(header.link_id, rate_mbit);
                 }
+                // Rate adaptation: how long our messages waited in queues on this link lately.
+                session.scheduler.adapt(
+                    header.link_id,
+                    Duration::from_micros(u64::from(probe.queue_us)),
+                );
                 if probe.rtt_us > 0 {
                     // The client measured the round trip on this link; it is the same
                     // round trip for us, so we can use it too.

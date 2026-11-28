@@ -192,6 +192,10 @@ showed up first.
 | `slice.as_chunks::<8>()` | a loop over `p += 8` | Views bytes as fixed-size arrays of 8 (one `u64` each), plus a leftover part. | recovery |
 | `[a, b].into_iter().flatten().min()` | | Smallest of several `Option`s, ignoring the `None`s (the earliest of two deadlines). | recovery |
 | `iperf3 -u -R -b 20M` | | Measures a link with UDP at a fixed rate, server -> client, and reports the loss. | recovery |
+| exponential moving average (`avg * 0.875 + new * 0.125`) | same in C | A smoothed recent value: each new sample moves it 1/8 of the way. | recovery |
+| `iter().copied().reduce(f64::max)` | a loop keeping the largest | Largest of a list of `f64` (`max()` doesn't exist for `f64`, because of NaN). | recovery |
+| `f64::clamp(lo, hi)` | `fmin(fmax(x, lo), hi)` | Keeps a value between two limits. | recovery |
+| rate adaptation (AIMD-like) | | Lower a link's rate a lot when its queue grows, raise it a little when it's short. | recovery |
 
 ## Failover (M6)
 

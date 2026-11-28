@@ -146,6 +146,8 @@ struct Shared {
     /// because the server asked us.
     asked: AtomicU64,
     resent: AtomicU64,
+    /// The current wait before asking for a missing number, in ms (for the stats line).
+    nack_wait_ms: AtomicU64,
 }
 
 /// What we measure about the messages arriving on one link.
@@ -160,7 +162,24 @@ struct LinkRx {
     /// Since the last stats line: the most a message waited beyond that smallest delay, i.e. the
     /// longest time a message spent queued somewhere on the way.
     queue_max_ms: i64,
+    /// Since the last probe on this link: the sum and number of those waiting times, so the
+    /// probe can report their average to the server (which adapts the link's rate from it).
+    queue_sum_ms: i64,
+    queue_count: i64,
+    /// A smoothed recent (arrival time - send time), in ms: comparing it between links shows how
+    /// much later one link's messages arrive than another's (for the NACK wait). Same clock
+    /// offset on every link, so the difference is meaningful even though the value isn't.
+    delay_avg_ms: Option<f64>,
+    /// When a message last arrived on this link.
+    last_rx: Option<Instant>,
 }
+
+/// Loss recovery: the wait before asking for a missing number follows the links' current delay
+/// difference (+ NACK_MARGIN), kept between NACK_WAIT_MIN and NACK_WAIT_MAX. The maximum leaves
+/// room in the 100 ms reorder timeout for asking and for the copy's trip.
+const NACK_MARGIN_MS: f64 = 5.0;
+const NACK_WAIT_MIN_MS: f64 = 10.0;
+const NACK_WAIT_MAX_MS: f64 = 60.0;
 
 impl Shared {
     /// Builds our next message: takes the next sequence number, stamps the time and encrypts
@@ -321,6 +340,7 @@ async fn main() -> io::Result<()> {
         link_rx: Mutex::new(vec![LinkRx::default(); link_count]),
         asked: AtomicU64::new(0),
         resent: AtomicU64::new(0),
+        nack_wait_ms: AtomicU64::new(0),
     });
 
     // --- Start the link receivers first: they also bring us the handshake answer ---
@@ -548,6 +568,15 @@ async fn link_receiver(
             let min = r.delay_min_ms.map_or(delay, |m| m.min(delay));
             r.delay_min_ms = Some(min);
             r.queue_max_ms = r.queue_max_ms.max(delay - min);
+            r.queue_sum_ms += delay - min;
+            r.queue_count += 1;
+            // Smoothed delay: 7/8 of the old value + 1/8 of the new one (an "exponential moving
+            // average": recent messages count most, single spikes don't jump it around).
+            r.delay_avg_ms = Some(match r.delay_avg_ms {
+                Some(avg) => avg * 0.875 + delay as f64 * 0.125,
+                None => delay as f64,
+            });
+            r.last_rx = Some(Instant::now());
         }
 
         let slot = match header.msg_type {
@@ -604,10 +633,25 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
                 None => (0, false),
             }
         };
+        // The average queue the server's messages met on this link since the last probe (then
+        // start a new average). The server lowers or raises the link's rate from it.
+        let queue_us = {
+            let mut rx = shared.link_rx.lock().unwrap();
+            let r = &mut rx[id as usize];
+            let avg_ms = if r.queue_count > 0 {
+                r.queue_sum_ms / r.queue_count
+            } else {
+                0
+            };
+            r.queue_sum_ms = 0;
+            r.queue_count = 0;
+            (avg_ms.max(0) * 1000) as u32
+        };
         let probe = Probe {
             sent_us: shared.now_us(),
             rtt_us,
             rate_kbit: (link.config.rate_mbit * 1000.0) as u32,
+            queue_us,
         };
 
         // On a link that is down, tell the server we hear nothing from it there.
@@ -666,8 +710,32 @@ async fn reorder_to_tun(
             dev.send(&packet).await?;
         }
 
-        // Loss recovery: ask the server again for numbers missing for NACK_DELAY or more, and
-        // ask again if the copy hasn't come one round trip (+ 10 ms margin) later.
+        // Loss recovery: how long to wait before asking: the difference between the latest and
+        // the earliest-arriving link right now (links heard from in the last second), + margin.
+        let wait_ms = {
+            let rx = shared.link_rx.lock().unwrap();
+            let delays: Vec<f64> = rx
+                .iter()
+                .filter(|r| {
+                    r.last_rx
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+                })
+                .filter_map(|r| r.delay_avg_ms)
+                .collect();
+            let spread = match (
+                delays.iter().copied().reduce(f64::max),
+                delays.iter().copied().reduce(f64::min),
+            ) {
+                (Some(max), Some(min)) => max - min,
+                _ => 0.0,
+            };
+            (spread + NACK_MARGIN_MS).clamp(NACK_WAIT_MIN_MS, NACK_WAIT_MAX_MS)
+        };
+        reorder.set_nack_delay(Duration::from_secs_f64(wait_ms / 1000.0));
+        shared.nack_wait_ms.store(wait_ms as u64, Ordering::Relaxed);
+
+        // Ask the server again for numbers missing that long, and ask again if the copy hasn't
+        // come one round trip (+ 10 ms margin) later.
         let retry = shared.scheduler.lock().unwrap().min_rtt() + RETRY_MARGIN;
         let seqs = reorder.to_request(Instant::now(), retry, Nack::MAX_SEQS);
         if !seqs.is_empty() {
@@ -722,7 +790,8 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
         let (skipped, late) = *shared.reorder_stats.lock().unwrap();
         let _ = write!(
             line,
-            "  reorder: skipped {skipped}, late {late}  recovery: asked {}, resent {}",
+            "  reorder: skipped {skipped}, late {late}  recovery: wait {} ms, asked {}, resent {}",
+            shared.nack_wait_ms.load(Ordering::Relaxed),
             shared.asked.load(Ordering::Relaxed),
             shared.resent.load(Ordering::Relaxed)
         );

@@ -3,8 +3,10 @@
 // For now there are two, used to measure each link:
 //
 // - Probe (client -> server, on every link, every 100 ms): "here is the time on my clock".
-//   It also tells the server what the client knows about that link (its RTT and rate), so the
-//   server's own scheduler can choose links well for traffic going back to the client.
+//   It also tells the server what the client knows about that link (its RTT, its rate, and how
+//   long the server's messages recently waited in queues on it), so the server's own scheduler
+//   can choose links well for traffic going back to the client, and slow down on a link whose
+//   queue keeps growing (see Scheduler::adapt).
 // - ProbeAck (server -> client, on the same link): "here is the time you sent me".
 //   When it comes back, the client subtracts that time from its clock now: the result is how
 //   long the round trip took on that link (its RTT).
@@ -16,7 +18,7 @@
 // These payloads come right after the 20-byte header (see header.rs). Numbers are big-endian,
 // like the header.
 
-/// Probe payload: 16 bytes.
+/// Probe payload: 20 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Probe {
     /// The client's clock when it sent the probe, in microseconds since the client started.
@@ -26,6 +28,9 @@ pub struct Probe {
     pub rtt_us: u32,
     /// The link's rate in kilobits per second, as given on the client's command line.
     pub rate_kbit: u32,
+    /// How long the server's messages waited in queues on this link, on average, since the
+    /// previous probe, in microseconds (0 if none arrived).
+    pub queue_us: u32,
 }
 
 /// ProbeAck payload: 8 bytes.
@@ -74,13 +79,14 @@ impl Nack {
 }
 
 impl Probe {
-    pub const LEN: usize = 16;
+    pub const LEN: usize = 20;
 
     pub fn encode(&self) -> [u8; Probe::LEN] {
         let mut out = [0u8; Probe::LEN];
         out[0..8].copy_from_slice(&self.sent_us.to_be_bytes());
         out[8..12].copy_from_slice(&self.rtt_us.to_be_bytes());
         out[12..16].copy_from_slice(&self.rate_kbit.to_be_bytes());
+        out[16..20].copy_from_slice(&self.queue_us.to_be_bytes());
         out
     }
 
@@ -92,6 +98,7 @@ impl Probe {
             sent_us: u64::from_be_bytes(bytes[0..8].try_into().unwrap()),
             rtt_us: u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
             rate_kbit: u32::from_be_bytes(bytes[12..16].try_into().unwrap()),
+            queue_us: u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
         })
     }
 }
@@ -122,6 +129,7 @@ mod tests {
             sent_us: 123_456_789,
             rtt_us: 10_000,
             rate_kbit: 50_000,
+            queue_us: 12_345,
         };
         assert_eq!(Probe::decode(&probe.encode()), Some(probe));
     }
@@ -154,7 +162,7 @@ mod tests {
 
     #[test]
     fn short_payloads_are_rejected() {
-        assert_eq!(Probe::decode(&[0u8; 15]), None);
+        assert_eq!(Probe::decode(&[0u8; 19]), None);
         assert_eq!(ProbeAck::decode(&[0u8; 7]), None);
     }
 }

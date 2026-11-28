@@ -33,8 +33,9 @@ use std::time::{Duration, Instant};
 /// 50 ms was for skipping without recovery; with recovery, the resent copy needs this time.)
 pub const REORDER_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// How long a number must be missing before we ask for it again. Messages on a slower link
-/// legitimately arrive a little after later messages on a faster link, so we don't ask at once.
+/// How long a number must be missing before we ask for it again (the default; the client
+/// adapts it with `set_nack_delay`). Messages on a slower link legitimately arrive a little after
+/// later messages on a faster link, so we don't ask at once.
 pub const NACK_DELAY: Duration = Duration::from_millis(15);
 
 /// How many times we ask for the same missing number. The request or the copy can be lost too
@@ -73,6 +74,8 @@ pub struct ReorderBuffer {
     missing: BTreeMap<u64, Missing>,
     /// How long we wait for a gap to fill before skipping it.
     timeout: Duration,
+    /// How long a number must be missing before we ask for it (NACK_DELAY unless changed).
+    nack_delay: Duration,
     /// Statistics: how many sequence numbers we gave up waiting for (skipped gaps).
     pub skipped: u64,
     /// Statistics: how many messages arrived after their number had already been skipped or
@@ -89,6 +92,7 @@ impl ReorderBuffer {
             highest: None,
             missing: BTreeMap::new(),
             timeout,
+            nack_delay: NACK_DELAY,
             skipped: 0,
             late: 0,
         }
@@ -114,7 +118,7 @@ impl ReorderBuffer {
         for n in from..seq.min(from + MAX_HELD as u64) {
             if !self.held.contains_key(&n) {
                 self.missing.entry(n).or_insert(Missing {
-                    due: now + NACK_DELAY,
+                    due: now + self.nack_delay,
                     tries: 0,
                 });
             }
@@ -159,6 +163,13 @@ impl ReorderBuffer {
             Some(deadline) if now >= deadline => self.skip_gap(now),
             _ => Vec::new(),
         }
+    }
+
+    /// Changes how long a number must be missing before we ask for it. The client sets it from
+    /// the links' current delay difference: if one link's messages arrive 40 ms after another's,
+    /// a 15 ms wait would ask for many messages that are only late, not lost.
+    pub fn set_nack_delay(&mut self, delay: Duration) {
+        self.nack_delay = delay;
     }
 
     /// Loss recovery: the missing numbers to ask the sender for now (at most `max` of them):
@@ -379,6 +390,17 @@ mod tests {
         buf.on_timeout(t + ms(200));
         assert_eq!(buf.next_request_time(), None);
         assert!(buf.missing.is_empty());
+    }
+
+    #[test]
+    fn the_nack_delay_can_be_changed() {
+        let mut buf = ReorderBuffer::new(TIMEOUT);
+        let t = Instant::now();
+        buf.set_nack_delay(ms(40));
+        buf.push(1, pkt(1), t);
+        buf.push(3, pkt(3), t); // 2 missing
+        assert!(buf.to_request(t + ms(30), ms(30), 64).is_empty()); // a slow link: not yet
+        assert_eq!(buf.to_request(t + ms(40), ms(30), 64), vec![2]);
     }
 
     #[test]
