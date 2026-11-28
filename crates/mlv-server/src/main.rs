@@ -1,5 +1,5 @@
-// mlv-server: the VPN program that runs on the server (the VPS), milestone M4: several links
-// per client, one client at a time, no encryption.
+// mlv-server: the VPN program that runs on the server (the VPS), milestone M5: several links
+// per client, one client at a time, encrypted.
 //
 // It is the mirror image of mlv-client:
 // 1. It creates its own pretend network card "mlv0" (a TUN device) with the tunnel
@@ -15,24 +15,40 @@
 // 4. The client sends a probe on every link every 100 ms; we send each one straight back
 //    (a "probe ack") so the client can measure the link, and we keep the link's RTT and rate
 //    that the probe carries, for our own scheduler.
+// 5. A client must first do a handshake (mlv-proto/src/handshake.rs). We answer only clients
+//    whose public key is in our --allow list; the handshake creates the session and its two
+//    secret keys. Every later message must be encrypted with that session's key and not be a
+//    replay, or it is dropped. So nobody else can use the server or read the traffic.
 //
-// Usage:   mlv-server [<listen-ip:port>]        (default 0.0.0.0:51820)
-// Example: mlv-server 10.97.0.1:51820
+// Usage:
+//   mlv-server genkey <file>
+//       makes the server's key pair, saves it in <file>, prints the public key (give it to the
+//       client with --server-key)
+//   mlv-server [<listen-ip:port>] --key <file> --allow <client-public-key> [--allow <key> ...]
+//       (default listen address 0.0.0.0:51820)
+// Example:
+//   mlv-server 10.97.0.1:51820 --key server.key --allow 9c41...
 //
 // (Packet, UDP, socket, port and link are explained at the top of mlv-client/src/main.rs;
 // async, .await and tasks too.)
 
+use std::collections::HashMap;
 use std::env;
 use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlv_proto::control::{Probe, ProbeAck};
+use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
+use mlv_proto::handshake::{Incoming, KeyPair, parse_key, random_session_id, to_hex};
 use mlv_proto::header::{HEADER_LEN, Header, MsgType};
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
+use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -62,8 +78,14 @@ const RECV_BUF: usize = 2048;
 
 /// Everything we know about the client currently using the server.
 struct Session {
-    /// The client's session ID (from the header of its messages).
+    /// The session ID we chose during the handshake (in the header of every message).
     id: u32,
+    /// Encrypts what we send to the client (key for server -> client).
+    send_cipher: Cipher,
+    /// Decrypts what the client sends (key for client -> server).
+    recv_cipher: Cipher,
+    /// Sequence numbers already received from the client, to refuse replays.
+    replay: ReplayWindow,
     /// The client's address on each link, by link ID. None = no message seen on that link yet.
     link_addrs: Vec<Option<SocketAddr>>,
     /// Our scheduler for traffic going back to the client.
@@ -74,9 +96,12 @@ struct Session {
 }
 
 impl Session {
-    fn new(id: u32) -> Session {
+    fn new(id: u32, send_cipher: Cipher, recv_cipher: Cipher) -> Session {
         Session {
             id,
+            send_cipher,
+            recv_cipher,
+            replay: ReplayWindow::new(),
             link_addrs: Vec::new(),
             scheduler: Scheduler::new(),
             next_seq: 0,
@@ -126,6 +151,14 @@ struct Shared {
     start: Instant,
     /// The current client, if any. Behind a Mutex because several tasks use it.
     session: Mutex<Option<Session>>,
+    /// Messages dropped because they failed decryption or were replays (shown in the stats).
+    rejected: AtomicU64,
+}
+
+/// The server's keys and the clients it lets in.
+struct Identity {
+    keys: KeyPair,
+    allowed: Vec<[u8; KEY_LEN]>,
 }
 
 /// What the receive task passes to the reorder task.
@@ -138,13 +171,42 @@ enum Inbound {
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    // --- Read the command line: an optional listen address ---
-    let listen = env::args().nth(1).unwrap_or(DEFAULT_LISTEN.to_string());
-    let listen: SocketAddr = listen.parse().unwrap_or_else(|_| {
-        eprintln!("error: '{listen}' is not an <ip:port>");
-        eprintln!("usage: mlv-server [<listen-ip:port>]   (default {DEFAULT_LISTEN})");
-        process::exit(2);
-    });
+    // --- Read the command line ---
+    let mut args = env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("genkey") {
+        args.next();
+        let Some(path) = args.next() else {
+            usage("genkey needs a file name");
+        };
+        return genkey(Path::new(&path));
+    }
+    let mut listen = DEFAULT_LISTEN.to_string();
+    let mut key_file = None;
+    let mut allowed = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--key" => key_file = args.next(),
+            "--allow" => match args.next().as_deref().and_then(parse_key) {
+                Some(key) => allowed.push(key),
+                None => usage("--allow must be followed by a client's public key (64 hex)"),
+            },
+            _ => listen = arg,
+        }
+    }
+    let listen: SocketAddr = match listen.parse() {
+        Ok(addr) => addr,
+        Err(_) => usage(&format!("'{listen}' is not an <ip:port>")),
+    };
+    let Some(key_file) = key_file else {
+        usage("--key <file> is missing (make one with: mlv-server genkey <file>)");
+    };
+    if allowed.is_empty() {
+        usage("give at least one --allow <client-public-key>");
+    }
+    let identity = Identity {
+        keys: KeyPair::load(Path::new(&key_file))?,
+        allowed,
+    };
 
     // --- Create the pretend network card "mlv0" with the server's tunnel address ---
     // "/24": every 10.8.0.x address, including the client's 10.8.0.2, is reached through it.
@@ -160,13 +222,19 @@ async fn main() -> io::Result<()> {
         sock: UdpSocket::bind(listen).await?,
         start: Instant::now(),
         session: Mutex::new(None),
+        rejected: AtomicU64::new(0),
     });
     println!("server: TUN mlv0 = 10.8.0.1, listening on {listen}");
+    println!(
+        "server: public key {}, {} allowed client(s)",
+        to_hex(&identity.keys.public),
+        identity.allowed.len()
+    );
 
     // --- Start the tasks (same pattern as the client) ---
     let (to_reorder, from_net) = mpsc::channel::<Inbound>(1024);
     let mut tasks = JoinSet::new();
-    tasks.spawn(net_receiver(Arc::clone(&shared), to_reorder));
+    tasks.spawn(net_receiver(Arc::clone(&shared), identity, to_reorder));
     tasks.spawn(reorder_to_tun(Arc::clone(&dev), from_net));
     tasks.spawn(tun_to_links(dev, Arc::clone(&shared)));
     tasks.spawn(print_stats(Arc::clone(&shared)));
@@ -179,10 +247,84 @@ async fn main() -> io::Result<()> {
     }
 }
 
-/// Receives every message from the client (on all links), keeps the session up to date,
-/// answers probes, and passes messages on to the reorder task.
-async fn net_receiver(shared: Arc<Shared>, to_reorder: mpsc::Sender<Inbound>) -> io::Result<()> {
+/// Prints how to run the program, then stops.
+fn usage(problem: &str) -> ! {
+    eprintln!("error: {problem}");
+    eprintln!("usage: mlv-server genkey <file>");
+    eprintln!(
+        "       mlv-server [<listen-ip:port>] --key <file> --allow <client-public-key> ... \
+         (default listen {DEFAULT_LISTEN})"
+    );
+    process::exit(2);
+}
+
+/// `mlv-server genkey <file>`: makes a key pair, saves it, prints the public key.
+fn genkey(path: &Path) -> io::Result<()> {
+    let keys = KeyPair::generate();
+    keys.save(path)?;
+    println!("saved the private key in {}", path.display());
+    println!("public key: {}", to_hex(&keys.public));
+    Ok(())
+}
+
+/// Handles a HANDSHAKE_INIT. If the client is allowed and the INIT is new, creates the session
+/// (replacing any older one) and returns the HANDSHAKE_RESP to send back; otherwise None.
+/// `last_init` remembers, per client key, the clock value of the last INIT we accepted.
+fn handle_init(
+    shared: &Shared,
+    identity: &Identity,
+    last_init: &mut HashMap<[u8; KEY_LEN], u64>,
+    header: &Header,
+    payload: &[u8],
+    from: SocketAddr,
+) -> Option<Vec<u8>> {
+    // Fails if the INIT wasn't made for our public key, or was changed on the way.
+    let incoming = Incoming::read(&identity.keys, payload).ok()?;
+    let client = incoming.client_public;
+    let short = &to_hex(&client)[..8]; // the first 8 hex characters are enough for the logs
+    if !identity.allowed.contains(&client) {
+        println!("server: refused handshake from {from}: client key {short}... is not allowed");
+        return None;
+    }
+    // A recorded INIT sent again carries an old clock value: refuse it.
+    if last_init
+        .get(&client)
+        .is_some_and(|&last| incoming.client_time_ms <= last)
+    {
+        println!("server: refused a replayed handshake from {from}");
+        return None;
+    }
+    last_init.insert(client, incoming.client_time_ms);
+
+    let session_id = random_session_id();
+    let (resp, keys) = incoming.accept(session_id).ok()?;
+    let mut session = Session::new(session_id, Cipher::new(&keys.send), Cipher::new(&keys.recv));
+    println!("server: new encrypted session {session_id:08x} for client {short}...");
+    session.learn_link(header.link_id, from, Instant::now());
+    *shared.session.lock().unwrap() = Some(session);
+
+    let resp_header = Header {
+        msg_type: MsgType::HandshakeResp,
+        flags: 0,
+        link_id: header.link_id,
+        session_id,
+        seq: 0,
+        timestamp_ms: 0,
+    };
+    let mut msg = resp_header.encode().to_vec();
+    msg.extend_from_slice(&resp);
+    Some(msg)
+}
+
+/// Receives every message from the client (on all links): handshakes, then encrypted messages.
+/// Keeps the session up to date, answers probes, and passes messages on to the reorder task.
+async fn net_receiver(
+    shared: Arc<Shared>,
+    identity: Identity,
+    to_reorder: mpsc::Sender<Inbound>,
+) -> io::Result<()> {
     let mut buf = [0u8; RECV_BUF];
+    let mut last_init = HashMap::new();
     loop {
         // recv_from also tells us who sent the message: the client's address on that link.
         let (n, from) = shared.sock.recv_from(&mut buf).await?;
@@ -192,29 +334,57 @@ async fn net_receiver(shared: Arc<Shared>, to_reorder: mpsc::Sender<Inbound>) ->
         if header.link_id >= MAX_LINKS {
             continue;
         }
-        let payload = &buf[HEADER_LEN..n];
         let now = Instant::now();
+
+        // A handshake: create a new session if the client is allowed, and answer it.
+        if header.msg_type == MsgType::HandshakeInit {
+            let resp = handle_init(
+                &shared,
+                &identity,
+                &mut last_init,
+                &header,
+                &buf[HEADER_LEN..n],
+                from,
+            );
+            if let Some(resp) = resp {
+                let _ = shared.sock.send_to(&resp, from).await;
+                // The new client counts its messages from 0: reset the reorder buffer.
+                if to_reorder.send(Inbound::NewSession).await.is_err() {
+                    return Ok(());
+                }
+            }
+            continue;
+        }
 
         // Everything that needs the session happens inside this block, while we hold the lock.
         // We only work out what to do here; the actual sending (which uses .await) happens
         // after the block, once the lock has been released.
-        let (new_session, probe_answer) = {
+        let (payload, probe_answer) = {
             let mut guard = shared.session.lock().unwrap();
+            // Only messages for the current session; everything else is dropped.
+            let Some(session) = guard.as_mut().filter(|s| s.id == header.session_id) else {
+                continue;
+            };
 
-            // A different session ID means the client restarted (or a new client came):
-            // start again from scratch.
-            let new_session = guard.as_ref().map(|s| s.id) != Some(header.session_id);
-            if new_session {
-                println!("server: new session {:08x}", header.session_id);
-                *guard = Some(Session::new(header.session_id));
-            }
-            // unwrap() is safe: we just made sure there is a session.
-            let session = guard.as_mut().unwrap();
+            // In this order: 1. already seen? 2. decrypt and check the tag.
+            // 3. only then record it as seen (a forged message must never use up a number).
+            let payload = if session.replay.check(header.seq) {
+                session.recv_cipher.open(&header, &buf[HEADER_LEN..n])
+            } else {
+                None
+            };
+            let Some(payload) = payload.filter(|_| session.replay.mark(header.seq)) else {
+                shared.rejected.fetch_add(1, Ordering::Relaxed);
+                continue;
+            };
+
+            // Only now that the message is proven to come from the client do we trust the
+            // address it came from (so nobody can redirect our traffic to themselves).
             session.learn_link(header.link_id, from, now);
 
             // A probe: keep what it tells us about the link, and prepare the answer.
             let probe = match header.msg_type {
-                MsgType::Probe => Probe::decode(payload),
+                MsgType::Probe => Probe::decode(&payload),
                 _ => None,
             };
             let mut probe_answer = None;
@@ -234,12 +404,9 @@ async fn net_receiver(shared: Arc<Shared>, to_reorder: mpsc::Sender<Inbound>) ->
                 };
                 let ack_header =
                     session.next_header(MsgType::ProbeAck, header.link_id, shared.start);
-                let mut msg = [0u8; HEADER_LEN + ProbeAck::LEN];
-                msg[..HEADER_LEN].copy_from_slice(&ack_header.encode());
-                msg[HEADER_LEN..].copy_from_slice(&ack.encode());
-                probe_answer = Some(msg);
+                probe_answer = Some(session.send_cipher.seal(&ack_header, &ack.encode()));
             }
-            (new_session, probe_answer)
+            (payload, probe_answer)
         }; // <- the lock is released here
 
         // Answer the probe on the same link it came from.
@@ -249,12 +416,9 @@ async fn net_receiver(shared: Arc<Shared>, to_reorder: mpsc::Sender<Inbound>) ->
 
         // Pass the message on, in arrival order, to the reorder task.
         let slot = match header.msg_type {
-            MsgType::Data => Some(payload.to_vec()),
+            MsgType::Data => Some(payload),
             _ => None, // control messages only fill their place in the order
         };
-        if new_session && to_reorder.send(Inbound::NewSession).await.is_err() {
-            return Ok(());
-        }
         if to_reorder
             .send(Inbound::Message(header.seq, slot))
             .await
@@ -301,12 +465,14 @@ async fn reorder_to_tun(
 /// Return direction: packets Linux sends into mlv0 (answers from websites, downloads...)
 /// -> header -> the link the scheduler picks -> the client.
 async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<()> {
-    let mut msg = [0u8; HEADER_LEN + 1500];
+    let mut packet = [0u8; 1500];
     loop {
-        let n = dev.recv(&mut msg[HEADER_LEN..]).await?;
-        let len = HEADER_LEN + n;
+        let n = dev.recv(&mut packet).await?;
+        // Size on the wire: header + encrypted packet + tag.
+        let len = HEADER_LEN + n + TAG_LEN;
 
-        // Choose a link and build the header while holding the lock; send after releasing it.
+        // Choose a link, build and encrypt the message while holding the lock; send after
+        // releasing it.
         let target = {
             let mut guard = shared.session.lock().unwrap();
             match guard.as_mut() {
@@ -315,18 +481,19 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
                     None => None, // no usable link
                     Some(link_id) => {
                         let header = session.next_header(MsgType::Data, link_id, shared.start);
-                        msg[..HEADER_LEN].copy_from_slice(&header.encode());
+                        let msg = session.send_cipher.seal(&header, &packet[..n]);
                         // flatten(): the link's address is an Option inside an Option
                         // (link known? address known?); this turns it into one Option.
-                        session.link_addrs.get(link_id as usize).copied().flatten()
+                        let addr = session.link_addrs.get(link_id as usize).copied().flatten();
+                        addr.map(|addr| (msg, addr))
                     }
                 },
             }
         };
 
-        if let Some(addr) = target {
+        if let Some((msg, addr)) = target {
             // A failed send on one link doesn't stop the server (M6 will handle broken links).
-            let _ = shared.sock.send_to(&msg[..len], addr).await;
+            let _ = shared.sock.send_to(&msg, addr).await;
         }
     }
 }
@@ -355,6 +522,11 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
                 }
             }
         }
+        let _ = write!(
+            line,
+            "  rejected {}",
+            shared.rejected.load(Ordering::Relaxed)
+        );
         println!("{line}");
     }
 }

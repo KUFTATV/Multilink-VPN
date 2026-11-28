@@ -1,4 +1,4 @@
-// mlv-client: the VPN program that runs on your PC (milestone M4: several links, no encryption).
+// mlv-client: the VPN program that runs on your PC (milestone M5: several links, encrypted).
 //
 // How it works, in short:
 // 1. It creates a pretend network card called "mlv0" (a TUN device). Linux treats it like a
@@ -11,10 +11,18 @@
 //    packets to Linux through mlv0.
 // 4. Every 100 ms, a probe on each link measures how long that link takes (its RTT), which the
 //    scheduler needs.
+// 5. Before all that, a handshake with the server (mlv-proto/src/handshake.rs) proves to each
+//    side who the other is and gives us two secret keys. From then on every message is
+//    encrypted and protected against changes (crypto.rs) and against replays (replay.rs).
 //
-// Usage:   mlv-client <server-ip:port> <card>=<rate> [<card>=<rate> ...]
-// Example: mlv-client 10.97.0.1:51820 veth-cli=50 veth-cli2=20
-//          (two links: card veth-cli at 50 Mbit/s and card veth-cli2 at 20 Mbit/s)
+// Usage:
+//   mlv-client genkey <file>
+//       makes this PC's key pair, saves it in <file>, prints the public key (give it to the
+//       server with --allow)
+//   mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<rate> [<card>=<rate> ...]
+// Example:
+//   mlv-client 10.97.0.1:51820 --key client.key --server-key 3f2a... veth-cli=50 veth-cli2=20
+//   (two links: card veth-cli at 50 Mbit/s and card veth-cli2 at 20 Mbit/s)
 //
 // Terms used below:
 // - Packet: one chunk of network data (at most 1400 bytes here) with a sender and a receiver
@@ -40,14 +48,18 @@ use std::env;
 use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mlv_proto::control::{Probe, ProbeAck};
+use mlv_proto::crypto::{Cipher, KEY_LEN, TAG_LEN};
+use mlv_proto::handshake::{Initiator, KeyPair, SessionKeys, parse_key, to_hex};
 use mlv_proto::header::{HEADER_LEN, Header, MsgType};
 use mlv_proto::reorder::{REORDER_TIMEOUT, ReorderBuffer, Slot};
+use mlv_proto::replay::ReplayWindow;
 use mlv_proto::scheduler::Scheduler;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -63,6 +75,10 @@ const PROBE_INTERVAL: Duration = Duration::from_millis(100);
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 /// Room for one received message: a header plus the largest packet, with spare room.
 const RECV_BUF: usize = 2048;
+/// How long we wait for the server's answer to one handshake attempt.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How many handshake attempts before giving up (each one on the next link).
+const HANDSHAKE_TRIES: usize = 5;
 
 /// One link: its settings from the command line and its socket.
 struct Link {
@@ -72,8 +88,15 @@ struct Link {
 
 /// What all tasks share. It is created once and handed to every task inside an Arc.
 struct Shared {
-    /// Identifies this run of the client to the server; a new random-ish number each start.
+    /// Identifies our session; chosen by the server during the handshake.
     session_id: u32,
+    /// Encrypts what we send (key for client -> server).
+    send_cipher: Cipher,
+    /// Decrypts what we receive (key for server -> client).
+    recv_cipher: Cipher,
+    /// The sequence numbers already received, to refuse replays. Shared by the receivers of
+    /// all links, since a replay could come in on any of them.
+    replay: Mutex<ReplayWindow>,
     /// The moment the client started: our clock's zero for timestamps.
     start: Instant,
     /// The next sequence number. One counter for every message we send, whatever its type
@@ -114,19 +137,41 @@ impl Shared {
 async fn main() -> io::Result<()> {
     // --- Read the command line ---
     let mut args = env::args().skip(1); // skip(1): the first argument is the program's name
-    let server: SocketAddr = match args.next().map(|a| a.parse()) {
-        Some(Ok(addr)) => addr,
-        _ => usage("the first argument must be the server's <ip:port>"),
+    let first = args.next().unwrap_or_default();
+    if first == "genkey" {
+        let Some(path) = args.next() else {
+            usage("genkey needs a file name");
+        };
+        return genkey(Path::new(&path));
+    }
+    let server: SocketAddr = match first.parse() {
+        Ok(addr) => addr,
+        Err(_) => usage("the first argument must be the server's <ip:port> (or genkey)"),
     };
-    // Every remaining argument is one link. collect() gathers the results; if any of them is
-    // an error, we get that error instead of a list.
-    let configs: Vec<LinkConfig> = match args.map(|a| parse_link(&a)).collect() {
-        Ok(configs) => configs,
-        Err(problem) => usage(&problem),
+    // The other arguments: --key <file>, --server-key <hex>, and one <card>=<rate> per link.
+    let mut key_file = None;
+    let mut server_key = None;
+    let mut configs: Vec<LinkConfig> = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--key" => key_file = args.next(),
+            "--server-key" => server_key = args.next(),
+            _ => match parse_link(&arg) {
+                Ok(config) => configs.push(config),
+                Err(problem) => usage(&problem),
+            },
+        }
+    }
+    let Some(key_file) = key_file else {
+        usage("--key <file> is missing (make one with: mlv-client genkey <file>)");
+    };
+    let Some(server_key) = server_key.as_deref().and_then(parse_key) else {
+        usage("--server-key must be the server's public key (64 hex characters)");
     };
     if configs.is_empty() {
         usage("give at least one link");
     }
+    let me = KeyPair::load(Path::new(&key_file))?;
 
     // --- Create the pretend network card "mlv0" (same settings as before) ---
     // - address 10.8.0.2 is the PC's address inside the tunnel;
@@ -153,8 +198,14 @@ async fn main() -> io::Result<()> {
         links.push(Link { config, sock });
     }
 
+    // --- Handshake: prove who we are and get the session keys ---
+    let (session_id, keys) = handshake(&links, &me, &server_key).await?;
+
     let shared = Arc::new(Shared {
-        session_id: new_session_id(),
+        session_id,
+        send_cipher: Cipher::new(&keys.send),
+        recv_cipher: Cipher::new(&keys.recv),
+        replay: Mutex::new(ReplayWindow::new()),
         start: now,
         next_seq: AtomicU64::new(0),
         scheduler: Mutex::new(scheduler),
@@ -162,7 +213,7 @@ async fn main() -> io::Result<()> {
     });
 
     println!(
-        "client: TUN mlv0 = 10.8.0.2, server {server}, session {:08x}",
+        "client: TUN mlv0 = 10.8.0.2, server {server}, encrypted session {:08x}",
         shared.session_id
     );
     for (id, link) in shared.links.iter().enumerate() {
@@ -201,32 +252,107 @@ async fn main() -> io::Result<()> {
 /// Prints how to run the program, then stops. `-> !` means "this function never returns".
 fn usage(problem: &str) -> ! {
     eprintln!("error: {problem}");
-    eprintln!("usage: mlv-client <server-ip:port> <card>=<rate Mbit/s> [<card>=<rate> ...]");
-    eprintln!("example: mlv-client 10.97.0.1:51820 veth-cli=50 veth-cli2=20");
+    eprintln!("usage: mlv-client genkey <file>");
+    eprintln!(
+        "       mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<rate Mbit/s> ..."
+    );
+    eprintln!(
+        "example: mlv-client 10.97.0.1:51820 --key client.key --server-key 3f2a... veth-cli=50"
+    );
     process::exit(2);
 }
 
-/// A number that is different every time the client starts, so the server can tell a new
-/// run of the client from the previous one. (In M5 the encrypted handshake will provide a
-/// proper session ID instead.)
-fn new_session_id() -> u32 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    // ^ is "exclusive or": it mixes the bits of the clock and of the process number.
-    nanos ^ process::id().rotate_left(16)
+/// `mlv-client genkey <file>`: makes a key pair, saves it, prints the public key.
+fn genkey(path: &Path) -> io::Result<()> {
+    let keys = KeyPair::generate();
+    keys.save(path)?;
+    println!("saved the private key in {}", path.display());
+    println!("public key: {}", to_hex(&keys.public));
+    Ok(())
 }
 
-/// Outgoing direction: packets Linux sends into mlv0 -> header -> the link chosen by the
-/// scheduler -> the server.
-async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<()> {
-    // The message is built in one buffer: header first, then the packet right after it.
-    // We read the packet straight into its place after the header, to avoid copying it.
-    let mut msg = [0u8; HEADER_LEN + 1500];
+/// Does the handshake with the server: sends HANDSHAKE_INIT and waits for HANDSHAKE_RESP.
+/// Each attempt uses the next link, so one broken link doesn't stop us from connecting.
+/// Gives up after HANDSHAKE_TRIES attempts without an answer.
+async fn handshake(
+    links: &[Link],
+    me: &KeyPair,
+    server_key: &[u8; KEY_LEN],
+) -> io::Result<(u32, SessionKeys)> {
+    for attempt in 0..HANDSHAKE_TRIES {
+        let link_id = attempt % links.len();
+        let link = &links[link_id];
+
+        // Our clock, in milliseconds since 1970: the server refuses an INIT that isn't newer
+        // than the last one it accepted from us (so a recorded INIT can't be replayed).
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let (initiator, init) =
+            Initiator::start(me, server_key, now_ms).map_err(io::Error::other)?;
+
+        // Handshake messages have session ID 0 and sequence 0 (there is no session yet).
+        let header = Header {
+            msg_type: MsgType::HandshakeInit,
+            flags: 0,
+            link_id: link_id as u16,
+            session_id: 0,
+            seq: 0,
+            timestamp_ms: 0,
+        };
+        let mut msg = header.encode().to_vec();
+        msg.extend_from_slice(&init);
+        println!(
+            "client: handshake on link {link_id} ({})...",
+            link.config.card
+        );
+        let _ = link.sock.send(&msg).await;
+
+        // Wait up to HANDSHAKE_TIMEOUT for the answer. time::timeout(limit, work) gives up on
+        // `work` when the limit is reached and returns Err in that case.
+        let answer = time::timeout(HANDSHAKE_TIMEOUT, wait_for_resp(link)).await;
+        if let Ok((session_id, resp)) = answer {
+            match initiator.finish(&resp) {
+                Ok((_, keys)) => return Ok((session_id, keys)),
+                Err(e) => eprintln!("client: bad handshake answer: {e}"),
+            }
+        }
+    }
+    Err(io::Error::other(
+        "no handshake answer from the server: is it running, is --server-key right, \
+         and is this PC's public key in the server's --allow list?",
+    ))
+}
+
+/// Receives on one link until a HANDSHAKE_RESP arrives; returns its session ID and payload.
+async fn wait_for_resp(link: &Link) -> (u32, Vec<u8>) {
+    let mut buf = [0u8; RECV_BUF];
     loop {
-        let n = dev.recv(&mut msg[HEADER_LEN..]).await?;
-        let len = HEADER_LEN + n;
+        let n = match link.sock.recv(&mut buf).await {
+            Ok(n) => n,
+            Err(_) => {
+                // E.g. "connection refused" while the server isn't running: try again shortly.
+                time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        if let Ok(header) = Header::decode(&buf[..n])
+            && header.msg_type == MsgType::HandshakeResp
+        {
+            return (header.session_id, buf[HEADER_LEN..n].to_vec());
+        }
+    }
+}
+
+/// Outgoing direction: packets Linux sends into mlv0 -> header + encryption -> the link chosen
+/// by the scheduler -> the server.
+async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<()> {
+    let mut packet = [0u8; 1500];
+    loop {
+        let n = dev.recv(&mut packet).await?;
+        // Size on the wire: header + encrypted packet (same length as the packet) + tag.
+        let len = HEADER_LEN + n + TAG_LEN;
 
         // Ask the scheduler for a link. lock() waits until no other task is using the
         // scheduler, and the lock is released ("dropped") at the end of this line. It must
@@ -238,9 +364,10 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
         };
 
         let header = shared.next_header(MsgType::Data, link_id);
-        msg[..HEADER_LEN].copy_from_slice(&header.encode());
+        // Encrypt once for this sequence number (header + encrypted packet + tag).
+        let msg = shared.send_cipher.seal(&header, &packet[..n]);
         let link = &shared.links[link_id as usize];
-        if let Err(e) = link.sock.send(&msg[..len]).await {
+        if let Err(e) = link.sock.send(&msg).await {
             // One link failing shouldn't stop the others (M6 will take failed links out).
             eprintln!(
                 "client: link {link_id} ({}): send failed: {e}",
@@ -281,22 +408,32 @@ async fn link_receiver(
         if header.session_id != shared.session_id {
             continue;
         }
-        let payload = &buf[HEADER_LEN..n];
+        // In this order: 1. already seen? 2. decrypt and check the tag.
+        // 3. only then record it as seen (a forged message must never use up a number).
+        if !shared.replay.lock().unwrap().check(header.seq) {
+            continue; // a replay, or too old
+        }
+        let Some(payload) = shared.recv_cipher.open(&header, &buf[HEADER_LEN..n]) else {
+            continue; // changed on the way, or not made with our session key
+        };
+        if !shared.replay.lock().unwrap().mark(header.seq) {
+            continue; // another copy got here first
+        }
 
         let slot = match header.msg_type {
             // A packet for Linux: it goes through the reorder buffer.
-            MsgType::Data => Some(payload.to_vec()),
+            MsgType::Data => Some(payload),
             // The answer to one of our probes: round trip = now - when we sent it.
             MsgType::ProbeAck => {
-                if let Some(ack) = ProbeAck::decode(payload) {
+                if let Some(ack) = ProbeAck::decode(&payload) {
                     let rtt_us = shared.now_us().saturating_sub(ack.echo_sent_us);
                     let rtt = Duration::from_micros(rtt_us);
                     shared.scheduler.lock().unwrap().rtt_sample(id, rtt);
                 }
                 None // no packet, but it still fills its place in the order
             }
-            // The server never sends probes; if one arrives anyway, it just fills its place.
-            MsgType::Probe => None,
+            // The server never sends these after the handshake; they just fill their place.
+            MsgType::Probe | MsgType::HandshakeInit | MsgType::HandshakeResp => None,
         };
 
         // send() only fails if the reorder task has stopped; then there is nothing left to do.
@@ -330,9 +467,7 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
         };
 
         let header = shared.next_header(MsgType::Probe, id);
-        let mut msg = [0u8; HEADER_LEN + Probe::LEN];
-        msg[..HEADER_LEN].copy_from_slice(&header.encode());
-        msg[HEADER_LEN..].copy_from_slice(&probe.encode());
+        let msg = shared.send_cipher.seal(&header, &probe.encode());
         // A lost or failed probe doesn't matter: the next one comes 100 ms later.
         let _ = link.sock.send(&msg).await;
     }

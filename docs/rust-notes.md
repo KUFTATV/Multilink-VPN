@@ -163,6 +163,36 @@ showed up first.
 | `JoinSet` | an array of `pthread_t` | Holds many spawned tasks; `join_next()` waits for whichever finishes first. | M4 |
 | `time::interval`, `time::sleep_until` | `timerfd` | Tick every N ms; sleep until a given moment (both awaited, not blocking). | M4 |
 
+## Encryption and error handling (M5)
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| `impl From<snow::Error> for HandshakeError` | a function converting one error code into another | Lets `?` turn a library's error into our own error type automatically. | M5 |
+| `..h` (struct update syntax) | copy the struct, then change some fields | `Header { seq: 43, ..h }` = a copy of `h` with only `seq` changed. | M5 |
+| `Option::filter(cond)` | `if (p && !cond(p)) p = NULL;` | Keeps `Some(x)` only if the condition is true for `x`, else gives `None`. | M5 |
+| `is_some_and(cond)` | `p != NULL && cond(*p)` | True if there is a value and the condition holds for it. | M5 |
+| `iter.peekable()`, `peek()` | look at the next `argv[i]` without `i++` | Look at the next item of an iterator without taking it. | M5 |
+| `if let ... && cond` (let chain) | `if ((p = f()) && cond)` | Match a pattern and test a condition in one `if` (edition 2024). | M5 |
+| `HashMap<K, V>` | a hash table | Key -> value table (here: client key -> time of its last handshake). | M5 |
+| `OpenOptions::new().create_new(true).mode(0o600)` | `open(path, O_WRONLY \| O_CREAT \| O_EXCL, 0600)` | Create a file that must not exist yet, readable only by its owner. | M5 |
+| `u8::from_str_radix(s, 16)` | `strtol(s, NULL, 16)` | Read a number written in base 16 (hexadecimal). | M5 |
+| `format!("{b:02x}")` | `sprintf(buf, "%02x", b)` | Two-digit hexadecimal, with a leading zero if needed. | M5 |
+| `time::timeout(d, work)` | `poll()` with a timeout | Waits for `work` at most `d`; gives `Err` if the time ran out. | M5 |
+| `[profile.dev] opt-level` | `gcc -O1` | How much the compiler optimizes a build; `[profile.dev.package."*"]` sets it for libraries only. | M5 |
+
+## Security terms (M5)
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| key pair (private / public) | | The private key stays secret; what's locked with the public key only the private key opens. | M5 |
+| X25519 | | The kind of key pair used (Curve25519), as in WireGuard and Signal. | M5 |
+| Noise IK handshake | | One round trip in which both sides prove who they are and agree on two fresh secret keys. | M5 |
+| AEAD (ChaCha20-Poly1305) | | Encrypts the payload and adds a 16-byte tag that proves nobody changed it. | M5 |
+| nonce | | A number used only once per key; ours is the sequence number. | M5 |
+| AAD (additional authenticated data) | | Bytes not encrypted but covered by the tag; ours = type + session ID + sequence. | M5 |
+| replay / anti-replay window | | Sending a recorded message again; the window remembers recent sequence numbers and drops repeats. | M5 |
+| bitmap | `uint64_t bits[64]` with `bits[i/64] & (1 << i%64)` | One bit per item (here: per sequence number, 1 = already seen). | M5 |
+
 ## Networking (M4)
 
 | Term | C equivalent | One-line explanation | First seen |

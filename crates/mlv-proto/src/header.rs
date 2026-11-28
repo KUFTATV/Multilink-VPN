@@ -20,16 +20,17 @@
 //        |     send timestamp (milliseconds) |
 //        +-----------------------------------+
 //
-// - type:       what the message is (an IP packet, a probe...), see MsgType.
+// - type:       what the message is (an IP packet, a probe, a handshake...), see MsgType.
 // - flags:      small per-copy hints; unused for now (always 0).
 // - link ID:    which link (cable / Internet connection) this copy was sent on.
 // - session ID: which client this belongs to; a new number each time the client starts.
 // - sequence:   1, 2, 3...: one counter per direction, shared by every message type.
-//               Used to put packets back in order (and, in M5, as the encryption "nonce").
+//               Used to put packets back in order (and, since M5, as the encryption "nonce").
 // - timestamp:  when the sender sent it, in milliseconds since the sender started.
 //
-// In M5, type + session ID + sequence will be protected by the encryption ("authenticated"),
-// while flags, link ID and timestamp may differ between two copies of the same message.
+// Since M5, type + session ID + sequence are protected by the encryption ("authenticated", see
+// crypto.rs), while flags, link ID and timestamp may differ between two copies of one message.
+// The header itself is never encrypted: the receiver needs the sequence number to decrypt.
 
 use std::fmt;
 
@@ -47,6 +48,12 @@ pub enum MsgType {
     Probe = 2,
     /// The answer to a Probe, sent back on the same link.
     ProbeAck = 3,
+    /// Client -> server: the first handshake message (see handshake.rs). Not encrypted with the
+    /// session keys (they don't exist yet) and not numbered: its header has session ID 0 and
+    /// sequence 0, and the Noise handshake protects its contents itself.
+    HandshakeInit = 4,
+    /// Server -> client: the handshake answer; its header carries the new session ID.
+    HandshakeResp = 5,
 }
 
 impl MsgType {
@@ -56,6 +63,8 @@ impl MsgType {
             1 => Some(MsgType::Data),
             2 => Some(MsgType::Probe),
             3 => Some(MsgType::ProbeAck),
+            4 => Some(MsgType::HandshakeInit),
+            5 => Some(MsgType::HandshakeResp),
             _ => None,
         }
     }

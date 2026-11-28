@@ -8,12 +8,16 @@
 // - control:   the contents of control messages (probes, used to measure each link)
 // - reorder:   puts received messages back in order
 // - scheduler: picks the link each outgoing message is sent on
-//
-// M5 will add the anti-replay window and the encryption.
+// - handshake: proves who client and server are, and gives the two session keys (Noise IK)
+// - crypto:    encrypts and checks one message (ChaCha20-Poly1305, nonce = sequence number)
+// - replay:    the anti-replay window, which refuses a message received twice
 
 pub mod control;
+pub mod crypto;
+pub mod handshake;
 pub mod header;
 pub mod reorder;
+pub mod replay;
 pub mod scheduler;
 
 use std::net::Ipv4Addr;

@@ -471,7 +471,7 @@ multilink-vpn/
 \end{center}
 
 \subsection{Prototype files and their roles}
-The tree above is the target for the full product. The prototype (milestones M1--M4) uses a smaller
+The tree above is the target for the full product. The prototype (milestones M1--M5) uses a smaller
 set of files, listed below. The scheduler lives in \code{mlv-proto} rather than in the client,
 because the server uses the same algorithm for traffic going back to the client.
 
@@ -482,7 +482,7 @@ because the server uses the same algorithm for traffic going back to the client.
 \thead{\textbf{File}} & \thead{\textbf{Role}}\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{Workspace}}\\
-\code{Cargo.toml} & Declares the three crates and the shared dependency versions (tokio, tun-rs, socket2).\\
+\code{Cargo.toml} & Declares the three crates and the shared dependency versions (tokio, tun-rs, socket2, snow, chacha20poly1305).\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-proto} (shared library)}}\\
 \code{src/lib.rs} & Entry point of the library: lists its modules; small helper that describes an IP packet for the logs.\\
@@ -490,22 +490,26 @@ because the server uses the same algorithm for traffic going back to the client.
 \code{src/reorder.rs} & Reorder buffer: holds messages that arrive early, releases them in sequence order, and skips a missing one after 50\,ms so a lost packet cannot block the tunnel.\\
 \code{src/scheduler.rs} & Earliest-delivery scheduler: for each outgoing message, picks the link with the smallest $\mathit{RTT}/2 + \mathit{queued}/\mathit{rate}$ and keeps track of each link's queue.\\
 \code{src/control.rs} & Contents of the control messages \code{PROBE} and \code{PROBE\_ACK}, used every 100\,ms to measure each link's round-trip time.\\
+\code{src/handshake.rs} & Noise IK handshake: client and server prove who they are with their X25519 key pairs and obtain one secret key per direction; key files and the replay-proof timestamp of \code{HANDSHAKE\_INIT}.\\
+\code{src/crypto.rs} & Encrypts and authenticates one message with ChaCha20-Poly1305 (nonce = sequence number, associated data = type + session ID + sequence).\\
+\code{src/replay.rs} & Anti-replay window: a 4096-bit bitmap of recently accepted sequence numbers, so a recorded message sent again is dropped.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-client} (runs on the user's PC)}}\\
-\code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.2) and runs the client tasks: TUN $\rightarrow$ scheduler $\rightarrow$ links, one receiver and one prober per link, reorder buffer $\rightarrow$ TUN, statistics.\\
+\code{src/main.rs} & Does the handshake with the server, creates the TUN interface \code{mlv0} (10.8.0.2) and runs the client tasks: TUN $\rightarrow$ scheduler $\rightarrow$ links, one receiver and one prober per link, reorder buffer $\rightarrow$ TUN, statistics.\\
 \code{src/links.rs} & Reads the \code{card=rate} arguments and opens one UDP socket per link, bound to its network card so each link's traffic really leaves through that card.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-server} (runs on the VPS)}}\\
-\code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.1), listens on UDP port 51820, learns the client's session and the address of each of its links, answers probes, reorders incoming traffic and spreads return traffic over the links with its own scheduler.\\
+\code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.1), listens on UDP port 51820, accepts handshakes only from allowed client keys, decrypts and checks every message, learns the client's session and the address of each of its links, answers probes, reorders incoming traffic and spreads return traffic over the links with its own scheduler.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{scripts/}}}\\
 \code{nat.sh} & Deployable part: turns on IP forwarding and NAT (nftables) on the server, so tunnel traffic reaches the Internet with the server's address.\\
 \code{netns.sh} & Simulation only: builds the test network on one computer (client and server namespaces, two links slowed down with netem, an Internet connection for the server).\\
-\code{sandbox-test.sh} & Automatic test without root rights: runs the real programs and scripts in a private sandbox and checks pings, a 20\,MB download, NAT, the split across links and the speed gain.\\
+\code{sandbox-test.sh} & Automatic test without root rights: runs the real programs and scripts in a private sandbox and checks pings, a 20\,MB download, NAT, the split across links, the speed gain, that the traffic is unreadable on the cable, that replays are dropped and that unknown keys are refused.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{docs/}}}\\
 \code{multilink-vpn-spec.tex} & This specification (source of the PDF).\\
 \code{rust-notes.md} & Glossary of the Rust terms used in the project, with their C equivalents.\\
+\code{azure.md} & How to deploy the server on an Azure virtual machine and run the client on a real PC.\\
 \bottomrule
 \end{tabularx}
 \end{center}

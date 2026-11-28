@@ -37,3 +37,29 @@ socket2 = { version = "0.6.5", features = ["all"] }
 # tun-rs: creates the pretend network card (TUN device) "mlv0".
 # The "async" feature adds AsyncDevice, a version of the card that works with tokio.
 tun-rs = { version = "2.8.18", features = ["async"] }
+
+# --- Encryption (M5) ---
+# snow: the Noise protocol, used only for the handshake: client and server prove who they are
+# with their key pairs and agree on fresh secret keys. "Noise_IK_25519_ChaChaPoly_BLAKE2s" is
+# the same recipe WireGuard uses. We encrypt the packets ourselves (see mlv-proto/src/crypto.rs),
+# because snow's own packet encryption expects packets to arrive in order, and ours don't.
+# The "risky-raw-split" feature lets us take the two keys out of snow for that.
+snow = { version = "0.10.0", features = ["risky-raw-split"] }
+
+# chacha20poly1305: encrypts each packet and adds a 16-byte "tag" that proves nobody changed it.
+# "alloc" lets it return the result as a Vec (we don't need its built-in random generator).
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+
+# getrandom: asks the operating system for random bytes (used for the session ID).
+getrandom = "0.3.4"
+
+# Debug builds ("cargo build") are normally unoptimized, so they compile fast and are easy to
+# debug. With encryption that was too slow to fill our links (about 22 Mbit/s instead of 50), so:
+# - our own code gets light optimization (level 1), which keeps it easy to debug;
+# - the libraries we use (encryption, tokio...) get full optimization (level 3).
+# On the VPS, use "cargo build --release", which fully optimizes everything.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

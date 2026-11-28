@@ -16,9 +16,12 @@
 #   5. the downloaded file is identical to the original               (no byte was damaged)
 #   6. the web server saw the request coming from 10.98.0.2           (NAT hid the client)
 #   7. the server really sent the download over both links            (traffic was split)
+#   8. a ping's contents can't be read on the cable                   (encryption works)
+#   9. a recorded message sent again is dropped by the server         (anti-replay works)
 #   Then the same download with the client using one link at a time:
-#   8. two links are faster than the fastest single link              (aggregation helps)
-#   9. two links reach at least 80% of the two single speeds added up (the spec's target)
+#  10. two links are faster than the fastest single link              (aggregation helps)
+#  11. two links reach at least 80% of the two single speeds added up (the spec's target)
+#  12. a client whose key isn't allowed gets no answer                (authentication works)
 #
 # The real Internet can't be reached from the sandbox (that would need root on WSL itself),
 # so a small web server plays "the Internet" at 10.98.0.1, where WSL normally is.
@@ -44,11 +47,15 @@ if [ "${MLV_SANDBOX:-}" != 1 ]; then
     bash "$0" "$@"
 fi
 
+# Which build to test: debug (after "cargo build", the default) or release (after
+# "cargo build --release"): PROFILE=release scripts/sandbox-test.sh
+PROFILE="${PROFILE:-debug}"
+
 # Work from the repository's top folder, whatever folder the script was started from.
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO" || exit 1
 
-for bin in target/debug/mlv-server target/debug/mlv-client; do
+for bin in target/$PROFILE/mlv-server target/$PROFILE/mlv-client; do
   if [ ! -x "$bin" ]; then
     echo "missing $bin: run 'cargo build' first"
     exit 1
@@ -96,7 +103,8 @@ start_client() {
     kill "$CLIENT_PID" 2>/dev/null
     wait "$CLIENT_PID" 2>/dev/null
   fi
-  ip netns exec mlv-client ./target/debug/mlv-client "$SERVER_ADDR" "$@" \
+  ip netns exec mlv-client ./target/$PROFILE/mlv-client "$SERVER_ADDR" \
+    --key "$WORK/client.key" --server-key "$SERVER_PUB" "$@" \
     > "$WORK/client-$name.log" 2>&1 &
   CLIENT_PID=$!
   wait_for "$WORK/client-$name.log" "session" || return 1
@@ -136,7 +144,53 @@ else
   exit 1
 fi
 
-# --- Step 2: start "the Internet" and the server ----------------------------------------
+# server_rejected: how many messages the server has dropped so far (failed decryption or
+# replays), from the last statistics line it printed.
+server_rejected() {
+  grep '^server:' "$WORK/server.log" | tail -1 | sed -n 's/.*rejected \([0-9]*\).*/\1/p'
+}
+
+# A small packet sniffer (tcpdump may not be installed): it records, for a few seconds, the UDP
+# messages going to the server's port 51820 on one card. Inside the sandbox we count as root,
+# so it may read raw packets ("AF_PACKET" socket = every frame the card sees).
+#   all.bin:  every recorded message, one after the other (to search for readable text)
+#   data.bin: one recorded DATA message (type byte 1), to try sending it again (replay)
+cat > "$WORK/sniff.py" <<'PY'
+import socket, struct, sys, time
+card, seconds, out = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))  # 3 = every protocol
+s.bind((card, 0))
+s.settimeout(0.2)
+end, count, data = time.time() + seconds, 0, None
+with open(out + "/all.bin", "wb") as all_file:
+    while time.time() < end:
+        try:
+            frame = s.recv(65535)
+        except socket.timeout:
+            continue
+        if frame[12:14] != b"\x08\x00" or frame[23] != 17:  # IPv4 + UDP only
+            continue
+        ip_len = (frame[14] & 0x0F) * 4
+        udp = frame[14 + ip_len:]
+        if struct.unpack("!H", udp[2:4])[0] != 51820:  # only messages to the server
+            continue
+        msg = udp[8:]
+        all_file.write(msg)
+        count += 1
+        if data is None and len(msg) > 100 and msg[0] == 1:
+            data = msg
+if data:
+    open(out + "/data.bin", "wb").write(data)
+print(count)
+PY
+
+# --- Step 2: make the keys, start "the Internet" and the server ---------------------------
+# Each side gets a key pair. "genkey" prints "public key: <hex>"; sed keeps just the hex.
+SERVER_PUB="$(./target/$PROFILE/mlv-server genkey "$WORK/server.key" | sed -n 's/^public key: //p')"
+CLIENT_PUB="$(./target/$PROFILE/mlv-client genkey "$WORK/client.key" | sed -n 's/^public key: //p')"
+# A third key pair that the server doesn't know, for check 12.
+./target/$PROFILE/mlv-client genkey "$WORK/stranger.key" > /dev/null
+
 # A 20 MB file of random bytes for the download test.
 head -c 20M /dev/urandom > "$WORK/test.bin"
 # python3's built-in web server, on the address where WSL normally is (10.98.0.1).
@@ -144,7 +198,8 @@ head -c 20M /dev/urandom > "$WORK/test.bin"
 python3 -u -m http.server 8000 --bind 10.98.0.1 -d "$WORK" > "$WORK/web.log" 2>&1 &
 wait_for "$WORK/web.log" "Serving HTTP" || { fail "web server start"; exit 1; }
 
-ip netns exec mlv-server ./target/debug/mlv-server "$SERVER_ADDR" > "$WORK/server.log" 2>&1 &
+ip netns exec mlv-server ./target/$PROFILE/mlv-server "$SERVER_ADDR" \
+  --key "$WORK/server.key" --allow "$CLIENT_PUB" > "$WORK/server.log" 2>&1 &
 wait_for "$WORK/server.log" "listening on" || { fail "server start"; exit 1; }
 
 # --- Step 3: both links -----------------------------------------------------------------
@@ -198,6 +253,37 @@ else
   fail "server split the download (link 0: '${SENT_0:-?}' MB, link 1: '${SENT_1:-?}' MB)"
 fi
 
+# Encryption: record the messages on cable A while pinging with a recognisable text inside.
+# "ping -p" fills each ping with the given bytes: 6d6c76736563726574 is "mlvsecret". Without
+# encryption that text would be readable in the recorded messages.
+ip netns exec mlv-server python3 "$WORK/sniff.py" veth-srv 3 "$WORK" > "$WORK/sniff.log" 2>&1 &
+SNIFF_PID=$!
+sleep 0.5
+ip netns exec mlv-client ping -c 5 -i 0.2 -p 6d6c76736563726574 10.8.0.1 > "$WORK/ping3.log" 2>&1
+wait "$SNIFF_PID"
+RECORDED="$(cat "$WORK/sniff.log")"
+if [ "${RECORDED:-0}" -gt 0 ] 2>/dev/null && ! grep -q mlvsecret "$WORK/all.bin" &&
+  grep -q ' 0% packet loss' "$WORK/ping3.log"; then
+  pass "a ping's contents can't be read on the cable ($RECORDED messages recorded)"
+else
+  fail "a ping's contents can't be read on the cable (recorded '$RECORDED', see $WORK/ping3.log)"
+fi
+
+# Anti-replay: send one recorded DATA message to the server again. It decrypts fine (it's
+# real), but its sequence number was already seen, so the server must drop it.
+REJECTED_BEFORE="$(server_rejected)"
+ip netns exec mlv-client python3 -c '
+import socket, sys
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(open(sys.argv[1], "rb").read(), ("10.97.0.1", 51820))
+' "$WORK/data.bin" 2> "$WORK/replay.log"
+sleep 2.2 # wait for the next statistics line
+REJECTED_AFTER="$(server_rejected)"
+if [ -s "$WORK/data.bin" ] && [ "${REJECTED_AFTER:-0}" -gt "${REJECTED_BEFORE:-0}" ]; then
+  pass "a recorded message sent again is dropped (server rejected ${REJECTED_BEFORE} -> ${REJECTED_AFTER})"
+else
+  fail "a recorded message sent again is dropped (rejected '${REJECTED_BEFORE}' -> '${REJECTED_AFTER}')"
+fi
+
 # --- Step 4: one link at a time, to compare speeds --------------------------------------
 start_client only-a "$LINK_A" || { fail "client start (link A only)"; exit 1; }
 read -r CODE_A SPEED_A <<< "$(download only-a)"
@@ -221,7 +307,21 @@ else
   fail "two links reach $PERCENT% of the single speeds added up (target: 80%)"
 fi
 
-# --- Step 5: tidy up and report ---------------------------------------------------------
+# --- Step 5: a client the server doesn't know ---------------------------------------------
+# Its handshake must get no answer: the client gives up after 5 attempts (about 5 seconds).
+kill "$CLIENT_PID" 2>/dev/null
+wait "$CLIENT_PID" 2>/dev/null
+ip netns exec mlv-client timeout 15 ./target/$PROFILE/mlv-client "$SERVER_ADDR" \
+  --key "$WORK/stranger.key" --server-key "$SERVER_PUB" "$LINK_A" \
+  > "$WORK/client-stranger.log" 2>&1
+if grep -q 'no handshake answer' "$WORK/client-stranger.log" &&
+  grep -q 'is not allowed' "$WORK/server.log"; then
+  pass "a client whose key isn't allowed gets no answer"
+else
+  fail "a client whose key isn't allowed gets no answer (see $WORK/client-stranger.log)"
+fi
+
+# --- Step 6: tidy up and report ---------------------------------------------------------
 scripts/netns.sh down > /dev/null 2>&1
 
 echo
