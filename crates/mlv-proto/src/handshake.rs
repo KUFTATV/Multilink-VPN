@@ -25,17 +25,21 @@
 // by Noise, so it carries the client's clock: the server refuses an INIT that is not newer than
 // the last one it accepted from that client (WireGuard does the same).
 //
+// Pairing (pairing.rs): a client the server doesn't know yet adds the one-time secret from its
+// pairing code after the clock (8 + 16 bytes instead of 8). It travels encrypted for the server's
+// key, like the client's identity, so only the server can read it.
+//
 // The snow library does the Noise work; this file only wraps it in a few simple functions.
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use snow::{Builder, HandshakeState};
 
 use crate::crypto::KEY_LEN;
+use crate::pairing::SECRET_LEN;
 
 /// The Noise recipe: IK pattern, X25519 keys, ChaCha20-Poly1305, BLAKE2s hashing.
 const NOISE_PARAMS: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
@@ -112,11 +116,17 @@ impl KeyPair {
     /// lines of text: "private <hex>" and "public <hex>". Refuses to overwrite an existing file,
     /// so a key can't be lost by accident.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true) // fail if the file already exists
-            .mode(0o600)
-            .open(path)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true); // fail if the file already exists
+        // On Linux: permissions 600 (only the owner can read it). `#[cfg(unix)]` compiles this
+        // only on Unix systems; Windows has no such permission bits (it uses access lists, and
+        // the client keeps its files in a folder only administrators can change; see M10).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
         writeln!(file, "private {}", to_hex(&self.private))?;
         writeln!(file, "public {}", to_hex(&self.public))?;
         Ok(())
@@ -184,17 +194,23 @@ impl Initiator {
     /// Starts a handshake with the server whose public key is `server_public`. `now_ms` is the
     /// client's clock (milliseconds since 1970), which protects the server against replays.
     /// Returns the handshake state and the HANDSHAKE_INIT bytes to send.
+    /// With `pairing`, the INIT also carries a pairing code's one-time secret (see pairing.rs).
     pub fn start(
         me: &KeyPair,
         server_public: &[u8; KEY_LEN],
         now_ms: u64,
+        pairing: Option<&[u8; SECRET_LEN]>,
     ) -> Result<(Initiator, Vec<u8>), HandshakeError> {
         let mut state = builder()
             .local_private_key(&me.private)?
             .remote_public_key(server_public)?
             .build_initiator()?;
+        let mut payload = now_ms.to_be_bytes().to_vec();
+        if let Some(secret) = pairing {
+            payload.extend_from_slice(secret);
+        }
         let mut msg = [0u8; MAX_MSG];
-        let len = state.write_message(&now_ms.to_be_bytes(), &mut msg)?;
+        let len = state.write_message(&payload, &mut msg)?;
         Ok((Initiator { state }, msg[..len].to_vec()))
     }
 
@@ -226,6 +242,8 @@ pub struct Incoming {
     pub client_public: [u8; KEY_LEN],
     /// The client's clock when it sent this INIT (for the replay check).
     pub client_time_ms: u64,
+    /// The pairing code's one-time secret, if the client is pairing (see pairing.rs).
+    pub pairing_secret: Option<[u8; SECRET_LEN]>,
 }
 
 impl Incoming {
@@ -237,11 +255,15 @@ impl Incoming {
             .build_responder()?;
         let mut payload = [0u8; MAX_MSG];
         let len = state.read_message(init, &mut payload)?;
-        let client_time_ms = u64::from_be_bytes(
-            payload[..len]
-                .try_into()
-                .map_err(|_| HandshakeError::BadPayload)?,
-        );
+        // 8 bytes of clock, then maybe 16 bytes of pairing secret; any other length is wrong.
+        let (client_time_ms, pairing_secret) = match len {
+            8 => (u64::from_be_bytes(payload[..8].try_into().unwrap()), None),
+            24 => (
+                u64::from_be_bytes(payload[..8].try_into().unwrap()),
+                Some(payload[8..24].try_into().unwrap()),
+            ),
+            _ => return Err(HandshakeError::BadPayload),
+        };
         let client_public = state
             .get_remote_static()
             .and_then(|key| key.try_into().ok())
@@ -250,6 +272,7 @@ impl Incoming {
             state,
             client_public,
             client_time_ms,
+            pairing_secret,
         })
     }
 
@@ -280,11 +303,12 @@ mod tests {
         let server = KeyPair::generate();
         let client = KeyPair::generate();
 
-        let (initiator, init) = Initiator::start(&client, &server.public, 1234).unwrap();
+        let (initiator, init) = Initiator::start(&client, &server.public, 1234, None).unwrap();
         let incoming = Incoming::read(&server, &init).unwrap();
         // The server learns exactly who is connecting, and when the INIT was made.
         assert_eq!(incoming.client_public, client.public);
         assert_eq!(incoming.client_time_ms, 1234);
+        assert_eq!(incoming.pairing_secret, None);
 
         let (resp, server_keys) = incoming.accept(0xABCD).unwrap();
         let (session_id, client_keys) = initiator.finish(&resp).unwrap();
@@ -302,7 +326,7 @@ mod tests {
         let client = KeyPair::generate();
         let mut keys = Vec::new();
         for _ in 0..2 {
-            let (initiator, init) = Initiator::start(&client, &server.public, 1).unwrap();
+            let (initiator, init) = Initiator::start(&client, &server.public, 1, None).unwrap();
             let (resp, _) = Incoming::read(&server, &init).unwrap().accept(1).unwrap();
             keys.push(initiator.finish(&resp).unwrap().1.send);
         }
@@ -315,7 +339,7 @@ mod tests {
         let impostor = KeyPair::generate();
         let client = KeyPair::generate();
         // The client expects `server`, but the message reaches `impostor`: it can't read it.
-        let (_, init) = Initiator::start(&client, &server.public, 1).unwrap();
+        let (_, init) = Initiator::start(&client, &server.public, 1, None).unwrap();
         assert!(Incoming::read(&impostor, &init).is_err());
     }
 
@@ -323,11 +347,22 @@ mod tests {
     fn changed_response_is_refused() {
         let server = KeyPair::generate();
         let client = KeyPair::generate();
-        let (initiator, init) = Initiator::start(&client, &server.public, 1).unwrap();
+        let (initiator, init) = Initiator::start(&client, &server.public, 1, None).unwrap();
         let (mut resp, _) = Incoming::read(&server, &init).unwrap().accept(1).unwrap();
         let last = resp.len() - 1;
         resp[last] ^= 1;
         assert!(initiator.finish(&resp).is_err());
+    }
+
+    #[test]
+    fn a_pairing_secret_reaches_the_server() {
+        let server = KeyPair::generate();
+        let client = KeyPair::generate();
+        let secret = [9u8; SECRET_LEN];
+        let (_, init) = Initiator::start(&client, &server.public, 5, Some(&secret)).unwrap();
+        let incoming = Incoming::read(&server, &init).unwrap();
+        assert_eq!(incoming.client_time_ms, 5);
+        assert_eq!(incoming.pairing_secret, Some(secret));
     }
 
     #[test]

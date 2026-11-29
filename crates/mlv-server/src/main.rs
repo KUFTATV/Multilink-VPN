@@ -24,14 +24,21 @@
 //    from us on it, the link is "down" and the scheduler stops using it. When messages come in
 //    again, it is "up" again. The other links carry everything in the meantime.
 //
-// Usage:
+// 7. Pairing (M8): a client we don't know yet may still connect if its handshake carries a valid
+//    one-time secret from a pairing code (`mlv-server pair`); its key is then added for good.
+//
+// Usage (see setup.rs):
+//   sudo ./mlv-server install      install as a system service (keys, NAT, starts at boot)
+//   sudo mlv-server pair [--address <ip>] [--minutes N]
+//                                  print a one-time pairing code for a new client
+//   sudo mlv-server uninstall      remove the service and the program (keeps the keys)
+//   mlv-server serve [<listen-ip:port>] [--config-dir <dir>] [--nat]
+//                                  run the server (what the service runs); settings from <dir>
+//                                  (default /etc/mlv); --nat also switches NAT on, and off at exit
+// Without install, for tests (e.g. the sandbox):
 //   mlv-server genkey <file>
-//       makes the server's key pair, saves it in <file>, prints the public key (give it to the
-//       client with --server-key)
 //   mlv-server [<listen-ip:port>] --key <file> --allow <client-public-key> [--allow <key> ...]
-//       (default listen address 0.0.0.0:51820)
-// Example:
-//   mlv-server 10.97.0.1:51820 --key server.key --allow 9c41...
+//              [--config-dir <dir>]    (pairing works if a settings folder is given)
 //
 // (Packet, UDP, socket, port and link are explained at the top of mlv-client/src/main.rs;
 // async, .await and tasks too.)
@@ -61,6 +68,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time;
 use tun_rs::{AsyncDevice, DeviceBuilder};
+
+mod setup;
+
+use setup::{ConfigDir, DEFAULT_CONFIG_DIR};
 
 /// Where the server waits for the client's messages if no address is given.
 /// "0.0.0.0" means "on every address this machine has". On a real VPS with one public address
@@ -267,6 +278,8 @@ struct Shared {
 struct Identity {
     keys: KeyPair,
     allowed: Vec<[u8; KEY_LEN]>,
+    /// The settings folder, if any: where pairing secrets are checked and new clients saved.
+    config: Option<ConfigDir>,
 }
 
 /// What the receive task passes to the reorder task.
@@ -281,16 +294,58 @@ enum Inbound {
 async fn main() -> io::Result<()> {
     // --- Read the command line ---
     let mut args = env::args().skip(1).peekable();
-    if args.peek().map(String::as_str) == Some("genkey") {
-        args.next();
-        let Some(path) = args.next() else {
-            usage("genkey needs a file name");
-        };
-        return genkey(Path::new(&path));
+    match args.peek().map(String::as_str) {
+        Some("genkey") => {
+            args.next();
+            let Some(path) = args.next() else {
+                usage("genkey needs a file name");
+            };
+            return genkey(Path::new(&path));
+        }
+        Some("install") => {
+            args.next();
+            let mut port = setup::DEFAULT_PORT;
+            while let Some(arg) = args.next() {
+                match (arg.as_str(), args.next().map(|v| v.parse())) {
+                    ("--port", Some(Ok(p))) => port = p,
+                    _ => usage("install takes only --port <number>"),
+                }
+            }
+            return setup::install(port);
+        }
+        Some("uninstall") => return setup::uninstall(),
+        Some("pair") => {
+            args.next();
+            let mut dir = DEFAULT_CONFIG_DIR.to_string();
+            let mut address = None;
+            let mut minutes = setup::PAIRING_MINUTES;
+            while let Some(arg) = args.next() {
+                let value = args.next().unwrap_or_default();
+                match arg.as_str() {
+                    "--config-dir" => dir = value,
+                    "--address" => match value.parse() {
+                        Ok(ip) => address = Some(ip),
+                        Err(_) => usage("--address must be an IPv4 address"),
+                    },
+                    "--minutes" => match value.parse() {
+                        Ok(m) => minutes = m,
+                        Err(_) => usage("--minutes must be a number"),
+                    },
+                    _ => usage(&format!("pair doesn't know '{arg}'")),
+                }
+            }
+            return setup::pair(&ConfigDir::new(Path::new(&dir)), address, minutes);
+        }
+        Some("serve") => {
+            args.next();
+        }
+        _ => {} // the older form: [<listen>] --key <file> --allow <key>...
     }
-    let mut listen = DEFAULT_LISTEN.to_string();
+    let mut listen = None;
     let mut key_file = None;
     let mut allowed = Vec::new();
+    let mut config_dir = None;
+    let mut nat = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--key" => key_file = args.next(),
@@ -298,23 +353,47 @@ async fn main() -> io::Result<()> {
                 Some(key) => allowed.push(key),
                 None => usage("--allow must be followed by a client's public key (64 hex)"),
             },
-            _ => listen = arg,
+            "--config-dir" => config_dir = args.next(),
+            "--nat" => nat = true,
+            _ => listen = Some(arg),
         }
     }
+    // Without --key, everything comes from the settings folder (default /etc/mlv).
+    if key_file.is_none() && config_dir.is_none() {
+        config_dir = Some(DEFAULT_CONFIG_DIR.to_string());
+    }
+    let config = config_dir.map(|d| ConfigDir::new(Path::new(&d)));
+    let keys = match (&key_file, &config) {
+        (Some(file), _) => KeyPair::load(Path::new(file))?,
+        (None, Some(dir)) => KeyPair::load(&dir.key_file())
+            .map_err(|e| io::Error::other(format!("{e} (run 'sudo mlv-server install' first)")))?,
+        (None, None) => usage("give --key <file> or --config-dir <dir>"),
+    };
+    if let Some(dir) = &config {
+        allowed.extend(dir.clients());
+    }
+    let listen = listen.unwrap_or_else(|| match &config {
+        Some(dir) => format!("0.0.0.0:{}", dir.port()),
+        None => DEFAULT_LISTEN.to_string(),
+    });
     let listen: SocketAddr = match listen.parse() {
         Ok(addr) => addr,
         Err(_) => usage(&format!("'{listen}' is not an <ip:port>")),
     };
-    let Some(key_file) = key_file else {
-        usage("--key <file> is missing (make one with: mlv-server genkey <file>)");
-    };
-    if allowed.is_empty() {
-        usage("give at least one --allow <client-public-key>");
+    if allowed.is_empty() && config.is_none() {
+        usage("give at least one --allow <client-public-key> (or a --config-dir for pairing)");
     }
     let identity = Identity {
-        keys: KeyPair::load(Path::new(&key_file))?,
+        keys,
         allowed,
+        config,
     };
+
+    // NAT (for the installed service): let the clients' traffic out with our address.
+    if nat {
+        let card = setup::nat_on()?;
+        println!("server: NAT on: 10.8.0.0/24 leaves through {card}");
+    }
 
     // --- Create the pretend network card "mlv0" with the server's tunnel address ---
     // "/24": every 10.8.0.x address, including the client's 10.8.0.2, is reached through it.
@@ -355,18 +434,33 @@ async fn main() -> io::Result<()> {
     tasks.spawn(print_stats(Arc::clone(&shared)));
     tasks.spawn(link_monitor(Arc::clone(&shared)));
 
-    // Stop the program as soon as any task stops (each one only stops if something broke).
-    match tasks.join_next().await {
-        Some(Ok(task_result)) => task_result,
-        Some(Err(crash)) => Err(io::Error::other(crash)),
-        None => Ok(()),
+    // Run until a task stops (each one only stops if something broke), or until we are asked
+    // to stop: Ctrl+C, or SIGTERM ("please stop", what systemd sends). Then clean up NAT.
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let result = tokio::select! {
+        finished = tasks.join_next() => match finished {
+            Some(Ok(task_result)) => task_result,
+            Some(Err(crash)) => Err(io::Error::other(crash)),
+            None => Ok(()),
+        },
+        _ = tokio::signal::ctrl_c() => Ok(()),
+        _ = terminate.recv() => Ok(()),
+    };
+    if nat {
+        setup::nat_off();
+        println!("server: NAT off");
     }
+    result
 }
 
 /// Prints how to run the program, then stops.
 fn usage(problem: &str) -> ! {
     eprintln!("error: {problem}");
-    eprintln!("usage: mlv-server genkey <file>");
+    eprintln!("usage: sudo ./mlv-server install [--port N]");
+    eprintln!("       sudo mlv-server pair [--address <ip>] [--minutes N] [--config-dir <dir>]");
+    eprintln!("       sudo mlv-server uninstall");
+    eprintln!("       mlv-server serve [<listen-ip:port>] [--config-dir <dir>] [--nat]");
+    eprintln!("       mlv-server genkey <file>");
     eprintln!(
         "       mlv-server [<listen-ip:port>] --key <file> --allow <client-public-key> ... \
          (default listen {DEFAULT_LISTEN})"
@@ -388,7 +482,7 @@ fn genkey(path: &Path) -> io::Result<()> {
 /// `last_init` remembers, per client key, the clock value of the last INIT we accepted.
 fn handle_init(
     shared: &Shared,
-    identity: &Identity,
+    identity: &mut Identity,
     last_init: &mut HashMap<[u8; KEY_LEN], u64>,
     header: &Header,
     payload: &[u8],
@@ -399,8 +493,22 @@ fn handle_init(
     let client = incoming.client_public;
     let short = &to_hex(&client)[..8]; // the first 8 hex characters are enough for the logs
     if !identity.allowed.contains(&client) {
-        println!("server: refused handshake from {from}: client key {short}... is not allowed");
-        return None;
+        // Not known yet: maybe it is pairing, with a valid one-time secret (setup.rs).
+        let paired = match (&incoming.pairing_secret, &identity.config) {
+            (Some(secret), Some(dir)) => dir.take_pairing_secret(secret),
+            _ => false,
+        };
+        if !paired {
+            println!("server: refused handshake from {from}: client key {short}... is not allowed");
+            return None;
+        }
+        if let Some(dir) = &identity.config
+            && let Err(e) = dir.add_client(&client)
+        {
+            eprintln!("server: couldn't save the new client's key: {e}");
+        }
+        identity.allowed.push(client);
+        println!("server: paired a new client {short}... (its pairing code is now used up)");
     }
     // A recorded INIT sent again carries an old clock value: refuse it.
     if last_init
@@ -436,7 +544,7 @@ fn handle_init(
 /// Keeps the session up to date, answers probes, and passes messages on to the reorder task.
 async fn net_receiver(
     shared: Arc<Shared>,
-    identity: Identity,
+    mut identity: Identity,
     to_reorder: mpsc::Sender<Inbound>,
 ) -> io::Result<()> {
     let mut buf = [0u8; RECV_BUF];
@@ -456,7 +564,7 @@ async fn net_receiver(
         if header.msg_type == MsgType::HandshakeInit {
             let resp = handle_init(
                 &shared,
-                &identity,
+                &mut identity,
                 &mut last_init,
                 &header,
                 &buf[HEADER_LEN..n],

@@ -22,14 +22,15 @@
 //    been silent for 3 seconds (e.g. the server restarted and forgot our session), we do a new
 //    handshake.
 //
-// Usage:
+// Usage (M8, see setup.rs):
+//   sudo mlv-client pair <code>    one time: join the server that printed the pairing code
+//   sudo mlv-client up [--link <card>=<down>[/<up>]]... [--exclude <card>]... [--config-dir <dir>]
+//                                  connect, using every card with its own default route (or the
+//                                  --link ones), and send all traffic through the tunnel
+// Without pairing, for tests (e.g. the sandbox):
 //   mlv-client genkey <file>
-//       makes this PC's key pair, saves it in <file>, prints the public key (give it to the
-//       server with --allow)
-//   mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<rate> [<card>=<rate> ...]
-// Example:
-//   mlv-client 10.97.0.1:51820 --key client.key --server-key 3f2a... veth-cli=50 veth-cli2=20
-//   (two links: card veth-cli at 50 Mbit/s and card veth-cli2 at 20 Mbit/s)
+//   mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<down>[/<up>] ...
+//   e.g. mlv-client 10.97.0.1:51820 --key client.key --server-key 3f2a... veth-cli=50 veth-cli2=20
 //
 // Terms used below:
 // - Packet: one chunk of network data (at most 1216 bytes here) with a sender and a receiver
@@ -51,6 +52,8 @@
 //   - print_stats:     prints what each link is doing every 2 seconds
 
 mod links;
+mod platform;
+mod setup;
 
 use std::env;
 use std::fmt::Write as _;
@@ -76,8 +79,11 @@ use tokio::task::JoinSet;
 use tokio::time;
 use tun_rs::{AsyncDevice, DeviceBuilder};
 
-use links::{LinkConfig, card_index, open_link_socket, parse_link};
+use links::{LinkConfig, open_link_socket, parse_link};
+use platform::card_index;
 
+/// The tunnel card's name.
+const TUN_NAME: &str = "mlv0";
 /// How often each link sends a probe.
 const PROBE_INTERVAL: Duration = Duration::from_millis(100);
 /// How often the statistics line is printed.
@@ -292,11 +298,52 @@ async fn main() -> io::Result<()> {
     // --- Read the command line ---
     let mut args = env::args().skip(1); // skip(1): the first argument is the program's name
     let first = args.next().unwrap_or_default();
-    if first == "genkey" {
-        let Some(path) = args.next() else {
-            usage("genkey needs a file name");
-        };
-        return genkey(Path::new(&path));
+    match first.as_str() {
+        "genkey" => {
+            let Some(path) = args.next() else {
+                usage("genkey needs a file name");
+            };
+            return genkey(Path::new(&path));
+        }
+        "pair" => {
+            let mut dir = platform::config_dir();
+            let mut code = String::new();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--config-dir" => dir = args.next().unwrap_or_default().into(),
+                    // The code may have been pasted with spaces in it: take every piece.
+                    _ => code.push_str(&arg),
+                }
+            }
+            if code.is_empty() {
+                usage("pair needs the code printed by 'mlv-server pair'");
+            }
+            return setup::pair(&dir, &code).await;
+        }
+        "up" => {
+            let mut dir = platform::config_dir();
+            let mut given = Vec::new();
+            let mut exclude = Vec::new();
+            while let Some(arg) = args.next() {
+                let value = args.next().unwrap_or_default();
+                match arg.as_str() {
+                    "--config-dir" => dir = value.into(),
+                    "--link" => match parse_link(&value) {
+                        Ok(link) => given.push(link),
+                        Err(problem) => usage(&problem),
+                    },
+                    "--exclude" => exclude.push(value),
+                    _ => usage(&format!("up doesn't know '{arg}'")),
+                }
+            }
+            let (conf, me) = setup::load(&dir)?;
+            let configs = setup::find_links(given, &exclude, TUN_NAME);
+            if configs.is_empty() {
+                usage("no Internet connection found (no card with a default route): use --link");
+            }
+            return run(conf.server, me, conf.server_key, configs, true).await;
+        }
+        _ => {} // the older form, without pairing: <server> --key ... --server-key ... links
     }
     let server: SocketAddr = match first.parse() {
         Ok(addr) => addr,
@@ -326,7 +373,19 @@ async fn main() -> io::Result<()> {
         usage("give at least one link");
     }
     let me = KeyPair::load(Path::new(&key_file))?;
+    run(server, me, server_key, configs, false).await
+}
 
+/// The VPN itself: creates the tunnel card, opens the links, does the handshake and runs the
+/// tasks until something stops them or the user presses Ctrl+C. With `manage_route` (`up`), it
+/// also sends all the PC's traffic into the tunnel, and puts the routes back at the end.
+async fn run(
+    server: SocketAddr,
+    me: KeyPair,
+    server_key: [u8; KEY_LEN],
+    configs: Vec<LinkConfig>,
+    manage_route: bool,
+) -> io::Result<()> {
     // --- Create the pretend network card "mlv0" (same settings as before) ---
     // - address 10.8.0.2 is the PC's address inside the tunnel;
     // - "/24" means every 10.8.0.x address is reached through this card;
@@ -335,7 +394,7 @@ async fn main() -> io::Result<()> {
     //   (see mlv-proto/src/lib.rs).
     let dev = Arc::new(
         DeviceBuilder::new()
-            .name("mlv0")
+            .name(TUN_NAME)
             .ipv4("10.8.0.2", 24, None)
             .mtu(mlv_proto::TUN_MTU)
             .build_async()?,
@@ -423,20 +482,71 @@ async fn main() -> io::Result<()> {
     ));
     tasks.spawn(print_stats(Arc::clone(&shared)));
 
-    // Every task loops forever; if one stops, something is broken, so stop the program.
-    // join_next() waits for the first task to finish. Its result has two layers, as in M3:
-    // Ok(task result) if the task ended normally, Err(crash) if it panicked.
-    match tasks.join_next().await {
-        Some(Ok(task_result)) => task_result,
-        Some(Err(crash)) => Err(io::Error::other(crash)),
-        None => Ok(()), // no tasks at all (can't happen: there is always at least one link)
+    // `up`: all traffic into the tunnel. The card must be "up" before a route can go through
+    // it, so wait for that first (a few tens of milliseconds after it is created).
+    if manage_route {
+        for _ in 0..50 {
+            if platform::card_is_up(TUN_NAME) {
+                break;
+            }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        platform::add_tunnel_route(TUN_NAME)?;
+        println!("client: all traffic now goes through the tunnel (Ctrl+C to disconnect)");
+    }
+
+    // Every task loops forever; if one stops, something is broken, so stop the program. We
+    // also stop on Ctrl+C (and on Linux, on SIGTERM: "please stop"). join_next() waits for the
+    // first task to finish; its result has two layers, as in M3: Ok(task result) if the task
+    // ended normally, Err(crash) if it panicked.
+    let result = tokio::select! {
+        finished = tasks.join_next() => match finished {
+            Some(Ok(task_result)) => task_result,
+            Some(Err(crash)) => Err(io::Error::other(crash)),
+            None => Ok(()), // no tasks at all (can't happen: there is always at least one link)
+        },
+        _ = stop_requested() => Ok(()),
+    };
+    if manage_route {
+        platform::remove_tunnel_route(TUN_NAME);
+        println!("client: disconnected, normal routes are back");
+    }
+    result
+}
+
+/// Waits for Ctrl+C, or on Linux also SIGTERM (what `kill` and systemd send to ask a program
+/// to stop). Windows only has Ctrl+C here.
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 
 /// Prints how to run the program, then stops. `-> !` means "this function never returns".
 fn usage(problem: &str) -> ! {
     eprintln!("error: {problem}");
-    eprintln!("usage: mlv-client genkey <file>");
+    eprintln!("usage: sudo mlv-client pair <code>");
+    eprintln!(
+        "       sudo mlv-client up [--link <card>=<down>[/<up>]]... [--exclude <card>]... \
+         [--config-dir <dir>]"
+    );
+    eprintln!("       mlv-client genkey <file>");
     eprintln!(
         "       mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<rate Mbit/s> ..."
     );
@@ -472,8 +582,8 @@ async fn handshake(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let (initiator, init) =
-            Initiator::start(&shared.me, &shared.server_key, now_ms).map_err(io::Error::other)?;
+        let (initiator, init) = Initiator::start(&shared.me, &shared.server_key, now_ms, None)
+            .map_err(io::Error::other)?;
 
         // Handshake messages have session ID 0 and sequence 0 (there is no session yet).
         let header = Header {

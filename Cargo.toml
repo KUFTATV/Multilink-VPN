@@ -27,7 +27,8 @@ mlv-proto = { path = "crates/mlv-proto" }
 # - net:             async network sockets (UdpSocket)
 # - time:            timers: sleep until a moment, or tick every N milliseconds (M4)
 # - sync:            channels, to pass messages from one task to another (M4)
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+# - signal:          notice Ctrl+C / "please stop" from the system, to clean up first (M8)
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 
 # socket2: lower-level control over sockets than the standard library gives. We need it to
 # tie a socket to one network card (SO_BINDTODEVICE), so its messages really leave through
@@ -44,7 +45,10 @@ tun-rs = { version = "2.8.18", features = ["async"] }
 # the same recipe WireGuard uses. We encrypt the packets ourselves (see mlv-proto/src/crypto.rs),
 # because snow's own packet encryption expects packets to arrive in order, and ours don't.
 # The "risky-raw-split" feature lets us take the two keys out of snow for that.
-snow = { version = "0.10.0", features = ["risky-raw-split"] }
+# Only snow's pure-Rust crypto ("default-resolver-crypto"): its default "std" feature also pulls in
+# ring, a library partly written in C, which needs a C compiler for every target (Windows, static
+# Linux). Our recipe (25519, ChaChaPoly, BLAKE2s) doesn't use it.
+snow = { version = "0.10.0", default-features = false, features = ["default-resolver-crypto", "risky-raw-split"] }
 
 # chacha20poly1305: encrypts each packet and adds a 16-byte "tag" that proves nobody changed it.
 # "alloc" lets it return the result as a Vec (we don't need its built-in random generator).

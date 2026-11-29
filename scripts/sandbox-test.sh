@@ -35,6 +35,11 @@
 #  17. two links are faster than the fastest single link              (aggregation helps)
 #  18. two links reach at least 80% of the two single speeds added up (the spec's target)
 #  19. a client whose key isn't allowed gets no answer                (authentication works)
+#  M8 (pairing and `up`):
+#  20. a client with no keys at all pairs with a code from `mlv-server pair`
+#  21. a second client can't use the same code (it works once)
+#  22. `mlv-client up` connects with the saved settings, sends all traffic into the tunnel by
+#      itself (ping beyond the server works), and puts the routes back when stopped
 #
 # The real Internet can't be reached from the sandbox (that would need root on WSL itself),
 # so a small web server plays "the Internet" at 10.98.0.1, where WSL normally is.
@@ -201,7 +206,10 @@ PY
 
 # --- Step 2: make the keys, start "the Internet" and the server ---------------------------
 # Each side gets a key pair. "genkey" prints "public key: <hex>"; sed keeps just the hex.
-SERVER_PUB="$(./target/$PROFILE/mlv-server genkey "$WORK/server.key" | sed -n 's/^public key: //p')"
+# The server keeps its key in a settings folder, like an installed server, so `mlv-server pair`
+# can read it (check 20).
+mkdir -p "$WORK/srv"
+SERVER_PUB="$(./target/$PROFILE/mlv-server genkey "$WORK/srv/server.key" | sed -n 's/^public key: //p')"
 CLIENT_PUB="$(./target/$PROFILE/mlv-client genkey "$WORK/client.key" | sed -n 's/^public key: //p')"
 # A third key pair that the server doesn't know, for check 12.
 ./target/$PROFILE/mlv-client genkey "$WORK/stranger.key" > /dev/null
@@ -216,7 +224,8 @@ wait_for "$WORK/web.log" "Serving HTTP" || { fail "web server start"; exit 1; }
 # start_server: starts the server in the background (its log is added to server.log).
 start_server() {
   ip netns exec mlv-server ./target/$PROFILE/mlv-server "$SERVER_ADDR" \
-    --key "$WORK/server.key" --allow "$CLIENT_PUB" >> "$WORK/server.log" 2>&1 &
+    --key "$WORK/srv/server.key" --allow "$CLIENT_PUB" --config-dir "$WORK/srv" \
+    >> "$WORK/server.log" 2>&1 &
   SERVER_PID=$!
 }
 start_server
@@ -487,6 +496,47 @@ if [ "$PERCENT" -ge 80 ]; then
   pass "two links reach $PERCENT% of the single speeds added up (target: 80%)"
 else
   fail "two links reach $PERCENT% of the single speeds added up (target: 80%)"
+fi
+
+# --- Step 4b: M8, pairing and `up` -------------------------------------------------------
+kill "$CLIENT_PID" 2>/dev/null
+wait "$CLIENT_PID" 2>/dev/null
+CLIENT_PID=""
+# 20. A brand-new client (an empty settings folder) pairs with a fresh code.
+CODE="$(ip netns exec mlv-server ./target/$PROFILE/mlv-server pair --config-dir "$WORK/srv" \
+  --address 10.97.0.1 | grep -o 'mlv1-[0-9A-Z-]*')"
+mkdir -p "$WORK/cli-new" "$WORK/cli-copycat"
+if [ -n "$CODE" ] && ip netns exec mlv-client ./target/$PROFILE/mlv-client pair "$CODE" \
+  --config-dir "$WORK/cli-new" > "$WORK/pair.log" 2>&1 && grep -q '^paired' "$WORK/pair.log" &&
+  grep -q 'paired a new client' "$WORK/server.log"; then
+  pass "a client with no keys paired with a one-time code (${CODE:0:22}...)"
+else
+  fail "pairing with a one-time code (code '$CODE', see $WORK/pair.log)"
+fi
+# 21. The same code again, from another new client: refused (no answer, after 5 tries).
+if ip netns exec mlv-client ./target/$PROFILE/mlv-client pair "$CODE" \
+  --config-dir "$WORK/cli-copycat" > "$WORK/pair2.log" 2>&1; then
+  fail "a used pairing code was accepted again (see $WORK/pair2.log)"
+else
+  pass "a used pairing code is refused"
+fi
+# 22. `up` with the saved settings. The sandbox's cables aren't default routes, so the links are
+#     given with --link; on a real PC, `up` finds them by itself.
+ip netns exec mlv-client ./target/$PROFILE/mlv-client up --config-dir "$WORK/cli-new" \
+  --link veth-cli=50 --link veth-cli2=20 > "$WORK/client-up.log" 2>&1 &
+UP_PID=$!
+UP_OK=no
+if wait_for "$WORK/client-up.log" "all traffic now goes through the tunnel" &&
+  ip netns exec mlv-client ping -c 3 -W 2 10.98.0.1 > /dev/null 2>&1; then
+  UP_OK=yes
+fi
+kill "$UP_PID" 2>/dev/null # SIGTERM: the client should put the routes back
+wait "$UP_PID" 2>/dev/null
+if [ "$UP_OK" = yes ] && grep -q 'normal routes are back' "$WORK/client-up.log" &&
+  ! ip -n mlv-client route show default | grep -q mlv0; then
+  pass "'mlv-client up' connected with the saved settings, routed everything, cleaned up"
+else
+  fail "'mlv-client up' (connected+pinged: $UP_OK, see $WORK/client-up.log)"
 fi
 
 # --- Step 5: a client the server doesn't know ---------------------------------------------

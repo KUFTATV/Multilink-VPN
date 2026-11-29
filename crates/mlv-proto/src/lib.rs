@@ -13,6 +13,7 @@
 // - replay:    the anti-replay window, which refuses a message received twice
 // - history:   the last messages sent, so a lost one can be sent again (loss recovery)
 // - meter:     measures how long a link's messages waited in queues (for rate adaptation)
+// - pairing:   the one-time pairing code that lets a new PC join a server
 
 pub mod control;
 pub mod crypto;
@@ -20,6 +21,7 @@ pub mod handshake;
 pub mod header;
 pub mod history;
 pub mod meter;
+pub mod pairing;
 pub mod reorder;
 pub mod replay;
 pub mod scheduler;

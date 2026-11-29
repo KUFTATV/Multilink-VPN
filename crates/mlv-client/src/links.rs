@@ -62,25 +62,14 @@ fn parse_rate(arg: &str, rate: &str) -> Result<f64, String> {
     Ok(mbit)
 }
 
-/// The kernel's number for network card `card` ("interface index"), or None if there is no card
-/// with that name right now. A card that is removed and comes back (a phone unplugged and plugged
-/// in again) gets a new number, which is how `link_keeper` notices it must re-open the link.
-pub fn card_index(card: &str) -> Option<u32> {
-    std::fs::read_to_string(format!("/sys/class/net/{card}/ifindex"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
 /// Opens a UDP socket that only sends and receives through network card `card`, and
 /// "connects" it to the server (so send() always goes to the server).
 pub fn open_link_socket(card: &str, server: SocketAddr) -> io::Result<UdpSocket> {
     // socket2 lets us set options that the standard library doesn't offer.
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    // The important part: tie the socket to this card (Linux's SO_BINDTODEVICE option).
-    // Needs root, like creating the TUN card. The name is passed as raw bytes.
-    socket.bind_device(Some(card.as_bytes()))?;
+    // The important part: tie the socket to this card (how depends on the system: see
+    // platform/). Needs root/administrator rights, like creating the TUN card.
+    crate::platform::bind_to_card(&socket, card)?;
     // Any local address, any free port (as before).
     let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
     socket.bind(&any.into())?;
@@ -95,12 +84,6 @@ pub fn open_link_socket(card: &str, server: SocketAddr) -> io::Result<UdpSocket>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn card_index_of_a_missing_card_is_none() {
-        assert_eq!(card_index("no-such-card-0"), None);
-        assert!(card_index("lo").is_some()); // every Linux machine has "lo"
-    }
 
     #[test]
     fn parses_card_and_rate() {

@@ -471,7 +471,7 @@ multilink-vpn/
 \end{center}
 
 \subsection{Prototype files and their roles}
-The tree above is the target for the full product. The prototype (milestones M1--M6) uses a smaller
+The tree above is the target for the full product. The prototype (milestones M1--M8) uses a smaller
 set of files, listed below. The scheduler lives in \code{mlv-proto} rather than in the client,
 because the server uses the same algorithm for traffic going back to the client.
 
@@ -489,6 +489,7 @@ because the server uses the same algorithm for traffic going back to the client.
 \code{src/header.rs} & The 20-byte header put in front of every message (type, flags, link ID, session ID, sequence number, timestamp), and its conversion to and from bytes. The sequence number lets the receiver restore the order of packets that overtook each other on links of different speeds.\\
 \code{src/reorder.rs} & Reorder buffer: holds messages that arrive early, releases them in sequence order, lists the missing numbers to ask for again (loss recovery), and skips a missing one after 100\,ms so a lost packet cannot block the tunnel.\\
 \code{src/history.rs} & The last 8192 messages sent, so a lost one can be sent again: the same encrypted bytes, on the fastest link, when the receiver asks for it with a \code{NACK}; if it has to ask again, on another link than the original one.\\
+\code{src/pairing.rs} & The one-time pairing code (\code{mlv1-\ldots}): server address, port and public key plus a one-time secret, written in base32 with a checksum.\\
 \code{src/meter.rs} & Measures how long the messages of each link waited in queues on the way (arrival time minus send time, compared with the fastest message seen), for rate adaptation in both directions.\\
 \code{src/scheduler.rs} & Earliest-delivery scheduler: for each outgoing message, picks the link with the smallest $\mathit{RTT}/2 + \mathit{queued}/\mathit{rate}$ and keeps track of each link's queue; drops a new packet at the entrance when every link already holds more than 30\,ms, so TCP still sees congestion; lowers or raises each link's rate (up to the command-line rate) from the queue delay the receiver measures.\\
 \code{src/control.rs} & Contents of the control messages: \code{PROBE} and \code{PROBE\_ACK} (every 100\,ms, to measure each link's round-trip time and report its queue delay) and \code{NACK} (the sequence numbers to send again).\\
@@ -498,13 +499,17 @@ because the server uses the same algorithm for traffic going back to the client.
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-client} (runs on the user's PC)}}\\
 \code{src/main.rs} & Does the handshake with the server, creates the TUN interface \code{mlv0} (10.8.0.2) and runs the client tasks: TUN $\rightarrow$ scheduler $\rightarrow$ links, one receiver and one prober per link, reorder buffer $\rightarrow$ TUN, a link monitor (link down after 750\,ms of silence, back up when answers return, new handshake if every link is silent for 3\,s or every hour to renew the keys), a keeper per link that re-opens it when its network card comes back, statistics.\\
-\code{src/links.rs} & Reads the \code{card=rate} arguments and opens one UDP socket per link, bound to its network card so each link's traffic really leaves through that card.\\
+\code{src/links.rs} & Reads the \code{card=down/up} arguments and opens one UDP socket per link, bound to its network card so each link's traffic really leaves through that card.\\
+\code{src/setup.rs} & \code{pair} (joins a server with a pairing code and saves the settings) and finding the links for \code{up} (every card with its own default route).\\
+\code{src/platform/} & Everything that depends on the operating system (socket binding, network cards, routes, settings folder): \code{linux.rs}, and \code{windows.rs} prepared for the Windows client.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-server} (runs on the VPS)}}\\
+\code{src/setup.rs} & \code{install} (system service, settings in \code{/etc/mlv}, NAT), \code{pair} (prints a one-time pairing code), \code{uninstall}.\\
 \code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.1), listens on UDP port 51820, accepts handshakes only from allowed client keys, decrypts and checks every message, learns the client's session and the address of each of its links, answers probes, reorders incoming traffic, spreads return traffic over the links with its own scheduler and stops using a link that has gone silent.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{scripts/}}}\\
-\code{server-setup.sh} & Deployable part: sets up and starts the server on a fresh Ubuntu VPS in one command (packages, Rust, release build, server key, firewall, NAT, server).\\
+\code{build-release.sh} & Builds both programs as single static files (\code{dist/}).\\
+\code{server-setup.sh} & Older deployable script (replaced by \code{mlv-server install}): sets up and starts the server on a fresh Ubuntu VPS in one command (packages, Rust, release build, server key, firewall, NAT, server).\\
 \code{nat.sh} & Deployable part: turns on IP forwarding and NAT (nftables) on the server, so tunnel traffic reaches the Internet with the server's address.\\
 \code{netns.sh} & Simulation only: builds the test network on one computer (client and server namespaces, two links slowed down with netem, an Internet connection for the server).\\
 \code{sandbox-test.sh} & Automatic test without root rights: runs the real programs and scripts in a private sandbox and checks pings, a 20\,MB download, NAT, the split across links, the speed gain, that the traffic is unreadable on the cable, that replays are dropped, that unknown keys are refused, that a ping survives a link failure and that the client reconnects after a server restart.\\

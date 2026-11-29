@@ -180,6 +180,22 @@ showed up first.
 | `time::timeout(d, work)` | `poll()` with a timeout | Waits for `work` at most `d`; gives `Err` if the time ran out. | M5 |
 | `[profile.dev] opt-level` | `gcc -O1` | How much the compiler optimizes a build; `[profile.dev.package."*"]` sets it for libraries only. | M5 |
 
+## M8: one-file setup
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| `#[cfg(target_os = "linux")]` / `#[cfg(windows)]` / `#[cfg(unix)]` | `#ifdef __linux__` / `_WIN32` | Compiles an item only for that system; `platform/` uses it to pick linux.rs or windows.rs. | M8 |
+| `mod platform;` + `pub use linux::*;` | one header, two .c files | One module name, one implementation file per system, same functions. | M8 |
+| `cargo check --target x86_64-pc-windows-gnu` | cross-compiling with mingw | Type-checks the code for Windows without building or running it. | M8 |
+| static binary (musl target) | `gcc -static` | One self-contained file that runs on any 64-bit Linux. | M8 |
+| `default-features = false` (Cargo) | | Turns off a library's optional parts; here it dropped `ring`, a dependency partly in C. | M8 |
+| base32 (Crockford) | | Writes bytes as letters/digits, 5 bits per character, without look-alike letters. | M8 |
+| Fletcher-16 checksum | | Two running sums that catch a wrong or swapped character in the pairing code. | M8 |
+| `tokio::signal::ctrl_c()`, `signal(SignalKind::terminate())` | `signal(SIGINT/SIGTERM, ...)` | Wait for Ctrl+C / a stop request, to clean up before exiting. | M8 |
+| `std::process::Command` | `fork` + `execvp` | Runs another program (`ip`, `nft`, `systemctl`) and waits for it. | M8 |
+| systemd service (unit file) | | Tells Linux to start a program at boot and restart it if it crashes. | M8 |
+| `std::env::current_exe()` | `readlink("/proc/self/exe")` | The path of the running program (install copies itself from there). | M8 |
+
 ## M7: spec gaps
 
 | Term | C equivalent | One-line explanation | First seen |
