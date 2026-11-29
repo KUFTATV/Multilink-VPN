@@ -7,7 +7,7 @@
 \usepackage{lmodern}
 \usepackage[a4paper,margin=2.2cm,headheight=14pt]{geometry}
 \usepackage{xcolor}
-\usepackage{booktabs,tabularx,array}
+\usepackage{booktabs,tabularx,array,longtable}
 \usepackage{enumitem}
 \usepackage{titlesec}
 \usepackage{fancyhdr}
@@ -15,14 +15,20 @@
 \usepackage{caption}
 \usepackage{amsmath}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,decorations.pathreplacing,patterns}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.multipart,shapes.misc,
+  fit,calc,decorations.pathreplacing,patterns,backgrounds}
 \usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
 
 % ---------------------------------------------------------------- style
 \definecolor{mlvblue}{HTML}{2E4A7D}
 \definecolor{mlvbar}{HTML}{4A6FAE}
 \definecolor{mlvlight}{HTML}{EAEEF5}
 \definecolor{mlvaad}{HTML}{D6E0F0}
+\definecolor{mlvorange}{HTML}{D9622B}
+\definecolor{mlvgreen}{HTML}{1F9D55}
+\definecolor{mlvred}{HTML}{B8362E}
+\definecolor{mlvgrey}{HTML}{8A919C}
 
 \titleformat{\section}{\Large\bfseries\color{mlvblue}}{\thesection}{1em}{}
 \titleformat{\subsection}{\large\bfseries\color{mlvblue}}{\thesubsection}{1em}{}
@@ -47,6 +53,34 @@
 \renewcommand{\arraystretch}{1.15}
 \usepackage{colortbl}
 
+% status marks for the requirement tables
+\newcommand{\done}{\textcolor{mlvgreen}{\textbf{Done}}}
+\newcommand{\partly}{\textcolor{mlvorange}{\textbf{Partial}}}
+\newcommand{\notdone}{\textcolor{mlvred}{\textbf{Not done}}}
+
+% shared TikZ styles
+\tikzset{
+  box/.style={draw,rounded corners=3pt,align=center,font=\small,minimum height=0.9cm,inner sep=4pt,fill=white},
+  key/.style={box,very thick,draw=mlvblue,fill=mlvlight},
+  arr/.style={-{Stealth[length=2.2mm]}},
+  darr/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}},
+  dep/.style={-{Straight Barb[length=1.8mm]},dashed},
+  note/.style={draw,fill=mlvlight,font=\scriptsize,align=left,inner sep=3pt},
+  ml/.style={font=\scriptsize,fill=white,inner sep=1pt},
+  part/.style={draw,thick,font=\small\bfseries,minimum width=2.4cm,minimum height=0.6cm,fill=white},
+  msg/.style={-{Stealth[length=2mm]}},
+  rep/.style={-{Stealth[length=2mm]},dashed},
+  state/.style={draw,rounded corners=7pt,minimum width=2.5cm,minimum height=0.85cm,align=center,font=\small,fill=white},
+  decision/.style={diamond,draw,aspect=2.3,align=center,font=\scriptsize,inner sep=0.5pt,fill=white},
+  act/.style={draw,rounded corners=6pt,align=center,font=\scriptsize,inner sep=3pt,fill=white,minimum height=0.65cm},
+  start/.style={circle,fill=black,minimum size=3mm,inner sep=0pt},
+  stop/.style={circle,draw,double,double distance=1.2pt,fill=black,minimum size=2.4mm,inner sep=0pt},
+  uclass/.style={draw,rectangle split,rectangle split parts=3,font=\scriptsize,inner sep=2.5pt,
+    text width=#1,rectangle split part align={center,left,left},
+    rectangle split part fill={mlvlight,white,white}},
+  uclass/.default=4.1cm,
+}
+
 % stick-figure actor for the use-case diagram
 \newcommand{\actor}[3]{% name, position, label
   \begin{scope}[shift={#2}]
@@ -58,6 +92,11 @@
     \coordinate (#1) at (0,0.1);
     \node[below,align=center,font=\small] at (0,-0.6) {#3};
   \end{scope}}
+
+% one field of a byte layout: start byte, length in bytes, row y, label
+\newcommand{\bfield}[4]{%
+  \draw[fill=white] (#1,#3) rectangle ({#1+#2},{#3-0.6});
+  \node[font=\scriptsize] at ({#1+#2/2},{#3-0.3}) {#4};}
 
 \begin{document}
 
@@ -83,6 +122,8 @@ Higher Institute of Computer Science (ISI)\par}
 \vspace{0.4em}
 {\normalsize (aggregation of several Internet connections, encrypted tunnel\\
 and cloud aggregation server)\par}
+\vspace{0.6em}
+{\normalsize Version 2: the system as built, milestones M1 to M10 (29 November 2026)\par}
 \vfill
 {\large
 \begin{tabular}{rl}
@@ -95,6 +136,7 @@ Academic year: & 2026/2027
 \end{titlepage}
 
 \tableofcontents
+\listoffigures
 \newpage
 
 % ================================================================ introduction
@@ -105,16 +147,24 @@ that combines several Internet connections (Wi-Fi, 4G, Ethernet) into a single e
 The client spreads packets across the available links; a cloud server puts them back in order and
 acts as a single exit point to the Internet, along the lines of products such as Speedify.
 
+This second version describes the system \emph{as it was built}. The ten milestones (M1 to M10)
+are finished: a Linux and a Windows client, a server installed on an Azure virtual machine,
+encryption, loss recovery, failover, one-command setup with pairing codes and a dashboard in the
+client. Every requirement table now has a status column, and the diagrams show the real
+implementation. Measured results are given in Section~11.
+
 Sections~1 and~2 define the project and its actors; Sections~3 and~4 list the functional and
 non-functional requirements; Sections~5 and~6 justify the technical choices and describe the
-architecture; Section~7 specifies the communication protocol; Section~8 covers constraints, risks
-and the schedule; Section~9 describes the self-hosted open-source edition; and Section~10 sets out
-the acceptance criteria and deliverables.
+architecture; Section~7 specifies the communication protocol and Section~8 the algorithms;
+Sections~9 and~10 describe the client dashboard and the Windows client; Section~11 covers the tests
+and results; Section~12 covers constraints, risks and the schedule; Section~13 describes the
+self-hosted edition; and Section~14 sets out the acceptance criteria, the known limits and the
+deliverables.
 
 % ================================================================ 1
 \section{Project overview}
 \subsection{Context and problem}
-Users often have several Internet accesses (a fibre or DSL box, a 4G hotspot, a second Wi-Fi
+Users often have several Internet accesses (a fibre or DSL box, a 4G phone, a second Wi-Fi
 network), but the operating system uses only one of them per connection. A load balancer assigns
 each TCP connection to one link, so a single download is still limited to the speed of one link.
 
@@ -125,7 +175,8 @@ for every application and without modifying them?
 
 Aggregation is therefore performed at the IP-packet level, below the applications, through a virtual
 network interface (TUN). A single TCP flow (a download, a video call) can then use all the links at
-the same time.
+the same time. The real test case of the project is a game launcher (HoYoPlay) that downloads over a
+single TCP connection: no per-connection load balancer can speed it up, MultiLink VPN can.
 
 \subsection{Objectives}
 \textbf{Main objective:} a single application connection reaches at least 80\,\% of the combined
@@ -134,16 +185,19 @@ bandwidth of the available links.
   \item Aggregate 2 to 4 links into one VPN session that is transparent to all applications.
   \item Keep the connection open when a link fails, without breaking TCP sessions.
   \item Encrypt all traffic between the client and the server.
-  \item Offer three modes: aggregation (throughput), redundancy (reliability) and backup.
-  \item Display the throughput, latency and loss of each link in real time.
+  \item Make the setup as simple as possible: one file on each side and a one-time pairing code.
+  \item Let the user choose the links, limit their speed and cap their monthly data, with live
+        statistics.
+  \item Run on Linux and Windows.
 \end{enumerate}
 
 \subsection{Scope}
-\textbf{In scope:} Linux client (v1), then Windows client (v2); aggregation server on a Linux VPS;
-command-line interface and local web dashboard; account and key management.
+\textbf{Built (milestones M1 to M10):} Linux client and Windows client (one \code{.exe}); aggregation
+server on a Linux VPS (installed as a system service); encryption and authentication; loss
+recovery; failover; pairing codes; local web dashboard; automatic tests in a sandbox.
 
-\textbf{Out of scope:} Android and iOS clients; multiple servers with geographic selection;
-content filtering; aggregated throughput above 1\,Gbit/s in version~1.
+\textbf{Out of scope (for now):} accounts and key revocation from a command, redundancy and backup
+modes, kill switch, Docker deployment, Android and iOS clients, several servers, split tunnelling.
 
 % ================================================================ 2
 \section{System actors}
@@ -154,157 +208,190 @@ The user's applications are not actors: they are unaware that the VPN exists.
 \toprule
 \thead{\textbf{Actor}} & \thead{\textbf{Type}} & \thead{\textbf{Role}}\\
 \midrule
-\textbf{User} & Primary & Starts the client, chooses the links and the mode, views statistics\\
-\textbf{Administrator} & Primary & Deploys the server, manages accounts and keys, monitors sessions\\
-\textbf{Network link} & Secondary & Carries the encrypted packets; reports its loss or return\\
-\textbf{Authentication server} & Secondary & Verifies credentials, issues session keys (built into the server in v1)\\
+\textbf{User} & Primary & Pairs the PC once, connects, chooses and limits the links on the dashboard, views statistics\\
+\textbf{Administrator} & Primary & Installs the server on the VPS, generates pairing codes, uninstalls it\\
+\textbf{Network link} & Secondary & Carries the encrypted packets; disappears and comes back (phone unplugged, Wi-Fi lost)\\
 \textbf{Internet} & Secondary & Receives the traffic leaving the server and returns the responses\\
 \bottomrule
 \end{tabularx}
 \end{center}
-The Administrator inherits the User's use cases (generalisation between actors).
+The Administrator inherits the User's use cases (generalisation between actors); in the
+self-hosted edition one person usually plays both. Authentication is built into the server, so the
+separate ``authentication server'' actor of version~1 is no longer needed.
 
 % ================================================================ 3
 \section{Functional requirements}
-\subsection{Requirements}
-The core of the system consists of four requirements (FR-03 to FR-06). Priorities follow the MoSCoW
-method.
+\subsection{Requirements and their status}
+Priorities follow the MoSCoW method. FR-17 to FR-20 were added during the project.
 
 \begin{center}
-\begin{tabularx}{\linewidth}{@{}l L l@{}}
+\small
+\begin{tabularx}{\linewidth}{@{}l L l l@{}}
 \toprule
-\thead{ID} & \thead{Requirement} & \thead{Priority}\\
+\thead{ID} & \thead{Requirement} & \thead{Priority} & \thead{Status}\\
 \midrule
-FR-01 & Authenticate the user to the server (public key) & Must\\
-FR-02 & Detect active network interfaces and their gateway & Must\\
-FR-03 & Create a TUN interface and route all of the host's IP traffic through it & Must\\
-FR-04 & Open one UDP sub-tunnel per link, each socket bound to its interface & Must\\
-FR-05 & Send each packet on the link that will deliver it earliest & Must\\
-FR-06 & Reorder packets by sequence number (server and client) & Must\\
-FR-07 & Perform network address translation (NAT) on the server & Must\\
-FR-08 & Continuously measure the throughput, RTT and loss of each link & Must\\
-FR-09 & Remove a failed link in under 1\,s and re-add it when it comes back & Must\\
-FR-10 & Choose the mode: aggregation, redundancy, backup & Should\\
-FR-11 & Enable, disable or cap each link (e.g.\ 4G limited to 10\,GB/month) & Should\\
-FR-12 & Display per-link statistics (CLI and web dashboard) & Should\\
-FR-13 & Manage accounts and revoke a key on the server & Should\\
-FR-14 & Log connections and errors, without any traffic content & Should\\
-FR-15 & Exclude applications or addresses from the tunnel (split tunnelling) & Could\\
-FR-16 & Forward error correction (FEC) for lossy links & Could\\
+FR-01 & Authenticate the client to the server (public key, Noise IK) & Must & \done\\
+FR-02 & Detect active network interfaces and their gateway & Must & \done\\
+FR-03 & Create a TUN interface and route all of the host's IP traffic through it & Must & \done\\
+FR-04 & Open one UDP sub-tunnel per link, each socket bound to its interface & Must & \done\\
+FR-05 & Send each packet on the link that will deliver it earliest & Must & \done\\
+FR-06 & Reorder packets by sequence number (server and client) & Must & \done\\
+FR-07 & Perform network address translation (NAT) on the server & Must & \done\\
+FR-08 & Continuously measure the throughput, RTT and queue delay of each link & Must & \done\\
+FR-09 & Remove a failed link in under 1\,s and re-add it when it comes back & Must & \done\\
+FR-10 & Choose the mode: aggregation, redundancy, backup & Should & \notdone\\
+FR-11 & Enable, disable, speed-limit or cap each link (e.g.\ 4G limited to 10\,GB/month) & Should & \done\\
+FR-12 & Display per-link statistics (statistics lines and web dashboard) & Should & \done\\
+FR-13 & Manage accounts and revoke a key on the server & Should & \partly\\
+FR-14 & Log connections and errors, without any traffic content & Should & \done\\
+FR-15 & Exclude applications or addresses from the tunnel (split tunnelling) & Could & \notdone\\
+FR-16 & Forward error correction (FEC) for lossy links & Could & \notdone\\
+FR-17 & Pair a new PC with a one-time code, without copying keys by hand & Must & \done\\
+FR-18 & Windows client: one \code{.exe} with the same commands and dashboard & Must & \done\\
+FR-19 & Ask again for a lost packet and receive the same encrypted bytes (loss recovery) & Must & \done\\
+FR-20 & Renew the session keys every hour & Should & \done\\
 \bottomrule
 \end{tabularx}
 \end{center}
+FR-13 is partial: pairing adds a client key to \code{/etc/mlv/clients}; revoking a key means
+deleting its line from that file and restarting the service. FR-16 was replaced by
+NACK-based loss recovery (FR-19), which costs bandwidth only when a packet is really lost.
 
-\Needspace{14cm}
+\Needspace{15cm}
 \subsection{Use case diagram}
 \begin{figure}[h]
 \centering
 \begin{tikzpicture}[
-  uc/.style={ellipse,draw,align=center,font=\small,inner sep=1.5pt,minimum height=0.75cm},
+  uc/.style={ellipse,draw,align=center,font=\small,inner sep=1.5pt,minimum height=0.72cm},
   rel/.style={-{Straight Barb[length=1.6mm]},dashed},
   lab/.style={font=\scriptsize,fill=white,inner sep=1pt},
   x=1cm,y=1cm]
   % system boundary
-  \draw[rounded corners=4pt] (0,0.3) rectangle (9.4,-10.0);
+  \draw[rounded corners=4pt] (0,0.3) rectangle (9.6,-10.95);
   \node[anchor=north west,font=\bfseries] at (0.1,0.25) {MultiLink VPN system};
 
   % use cases
-  \node[uc,very thick,draw=mlvblue,fill=mlvlight,font=\small\bfseries,minimum width=5.2cm] (est) at (4.7,-0.75) {Establish an aggregated session};
-  \node[uc] (det) at (1.75,-2.75) {Detect\\interfaces};
-  \node[uc] (sw)  at (4.7,-2.75) {Switch\\link};
-  \node[uc] (aut) at (7.65,-2.75) {Authenticate};
-  \node[uc,minimum width=4.2cm] (cfg) at (3.8,-4.3) {Configure links and mode};
-  \node[uc,minimum width=4.2cm] (sta) at (3.8,-5.3) {View statistics};
-  \node[uc,minimum width=4.2cm] (dis) at (3.8,-6.3) {Disconnect};
-  \node[uc,minimum width=3.2cm] (acc) at (3.3,-7.5) {Manage accounts};
-  \node[uc,minimum width=2.6cm] (rev) at (7.9,-7.5) {Revoke a key};
-  \node[uc,minimum width=4.4cm] (dep) at (4.1,-8.5) {Deploy and monitor the server};
-  \node[uc,minimum width=4.4cm] (gen) at (4.1,-9.45) {Generate a client configuration};
+  \node[uc,very thick,draw=mlvblue,fill=mlvlight,font=\small\bfseries,minimum width=5.4cm] (est) at (4.8,-0.85) {Connect (\code{up}): establish\\an aggregated session};
+  \node[uc] (det) at (1.7,-2.85) {Detect\\links};
+  \node[uc] (sw)  at (4.8,-2.85) {Switch\\link};
+  \node[uc] (aut) at (7.9,-2.85) {Authenticate\\(Noise IK)};
+  \node[uc,minimum width=4.4cm] (pair) at (3.6,-4.35) {Pair this PC (code)};
+  \node[uc,minimum width=4.4cm] (man)  at (3.6,-5.4) {Manage links\\(on/off, limits, caps)};
+  \node[uc,minimum width=4.4cm] (sta)  at (3.6,-6.5) {View live statistics};
+  \node[uc,minimum width=4.4cm] (dis)  at (3.6,-7.45) {Disconnect};
+  \node[uc,minimum width=4.4cm] (ins)  at (4.0,-8.65) {Install the server};
+  \node[uc,minimum width=4.4cm] (gen)  at (4.0,-9.55) {Generate a pairing code};
+  \node[uc,minimum width=4.4cm] (uni)  at (4.0,-10.45) {Uninstall the server};
 
   % include / extend
   \draw[rel] (est) -- node[lab]{\guillemotleft include\guillemotright} (det);
   \draw[rel] (est) -- node[lab]{\guillemotleft include\guillemotright} (aut);
   \draw[rel] (sw)  -- node[lab]{\guillemotleft extend\guillemotright} (est);
-  \draw[rel] (rev) -- node[lab,above=1pt]{\guillemotleft extend\guillemotright} (acc);
+  \draw[rel] (pair.east) -- node[lab,pos=0.55]{\guillemotleft include\guillemotright} (aut.south);
 
   % actors
-  \actor{user}{(-1.6,-3.0)}{User}
-  \actor{admin}{(-1.6,-8.4)}{Administrator}
-  \actor{inet}{(11.0,-0.6)}{Internet}
-  \actor{auth}{(11.0,-2.5)}{Authentication\\server}
-  \actor{link}{(11.0,-4.9)}{Network link}
+  \actor{user}{(-1.6,-4.0)}{User}
+  \actor{admin}{(-1.6,-9.5)}{Administrator}
+  \actor{inet}{(11.4,-0.75)}{Internet}
+  \actor{link}{(11.4,-4.7)}{Network link}
 
   % generalisation Administrator -> User
-  \draw[-{Triangle[open,length=3mm,width=3mm]}] (-1.6,-7.75) -- (-1.6,-4.15);
+  \draw[-{Triangle[open,length=3mm,width=3mm]}] (-1.6,-8.85) -- (-1.6,-5.15);
 
   % associations
   \draw (user) -- (est.west);
-  \foreach \u in {cfg,sta,dis} \draw (user) -- (\u.west);
-  \foreach \u in {acc,dep,gen} \draw (admin) -- (\u.west);
-  \draw (inet) -- (est);
-  \draw (auth) -- (aut);
+  \foreach \u in {pair,man,sta,dis} \draw (user) -- (\u.west);
+  \foreach \u in {ins,gen,uni} \draw (admin) -- (\u.west);
+  \draw (inet) -- (est.east);
   \draw (link) -- (det.south east);
   \draw (link) -- (sw.south east);
 \end{tikzpicture}
-\caption{Use case diagram of MultiLink VPN}
+\caption{Use case diagram of MultiLink VPN (as built)}
 \end{figure}
 
-\subsection{Textual description: ``Establish an aggregated session''}
+\subsection{Textual description: ``Connect: establish an aggregated session''}
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}l L@{}}
 \toprule
-\textbf{Actors} & User (primary); network links, authentication server, Internet (secondary)\\
-\textbf{Preconditions} & Client installed with administrator rights; at least one active link; valid account\\
-\textbf{Postconditions} & TUN active, default route through the tunnel, at least one sub-tunnel open\\
+\textbf{Actors} & User (primary); network links, Internet (secondary)\\
+\textbf{Preconditions} & The PC is paired (settings in \code{/etc/mlv} or \code{C:\textbackslash ProgramData\textbackslash mlv}); administrator rights; at least one card with a default route\\
+\textbf{Postconditions} & TUN \code{mlv0} active, all traffic routed through it, one sub-tunnel per link, dashboard on \code{http://localhost:8099}\\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 \textbf{Main success scenario}
 \begin{enumerate}
-  \item The user starts the connection; the system detects and displays the active interfaces.
-  \item The system authenticates and negotiates a session key (Noise handshake, X25519).
-  \item The server creates the session and returns a session ID and a virtual IP address.
-  \item The system opens one UDP sub-tunnel per link, attached to the same session.
-  \item The system creates the TUN and points the default route at it, keeping a direct route to
-        the server on each link.
-  \item For each outgoing packet, the system numbers it, encrypts it and sends it on the link chosen
-        by the scheduler.
-  \item The server decrypts each packet and checks it against the anti-replay window, puts the
-        packets back in order, then forwards them to the Internet through NAT; responses follow the
-        reverse path.
-  \item The system displays per-link statistics and the status ``Connected''.
+  \item The user runs \code{mlv-client up}; the system finds every card with its own default route
+        (Wi-Fi, Ethernet, a USB-tethered phone) and opens one UDP socket per card, bound to it.
+  \item The system sends \code{HANDSHAKE\_INIT} on the first link; the server checks the client's key
+        and answers with a session ID (Noise IK: both sides now hold one key per direction).
+  \item The system creates the TUN \code{mlv0} (10.8.0.2) and sends all the PC's traffic into it.
+  \item Every 100\,ms the system sends a \code{PROBE} on every link; the answers give each link's
+        round-trip time and carry the queue delays the server measured.
+  \item For each outgoing packet, the system gives it the next sequence number, encrypts it once and
+        sends it on the link chosen by the scheduler.
+  \item The server checks the anti-replay window, decrypts, puts the packets back in order and sends
+        them to the Internet through NAT; responses follow the reverse path, spread by the server's
+        own scheduler.
+  \item The system displays per-link statistics (statistics lines and the dashboard).
 \end{enumerate}
 
 \textbf{Alternative flows.}
-\emph{A1} single link: session without aggregation (step~1).
-\emph{A2} link lost: ``Switch link'' runs and the packets in flight on that link are resent on the
-remaining links as the same encrypted datagrams, never re-encrypted (step~6).
-\emph{A3} new link: a sub-tunnel is added (step~6).
-\emph{A4} redundancy mode: each packet is encrypted once and the same datagram is sent on two
-links; the server's anti-replay window drops the second copy.
+\emph{A1} single link: the session works without aggregation.
+\emph{A2} link lost: after 750\,ms of silence the link is taken out of use on both sides; packets
+that were lost on it are asked for again (\code{NACK}) and re-sent on another link as the same
+encrypted bytes.
+\emph{A3} a card disappears and comes back (phone unplugged): its socket is re-opened and the link is
+used again.
+\emph{A4} every link silent for 3\,s (server restarted): the system does a new handshake every
+second until the server answers.
+\emph{A5} the user switches a link off or its monthly cap is reached: the link stops sending probes
+and is no longer used.
 
 \textbf{Exceptions.}
-\emph{E1} authentication rejected: the use case ends, no route is changed.
-\emph{E2} server unreachable: 3 attempts, then the original routes are restored.
-\emph{E3} insufficient rights to create the TUN: the session is closed and an error message is shown.
+\emph{E1} no answer to 5 handshakes: the client stops with an error; no route is changed.
+\emph{E2} not started as administrator: the client stops with a message before changing anything.
+\emph{E3} Ctrl+C or a stop request: the routes are put back and the TUN is removed.
+
+\subsection{Textual description: ``Pair this PC''}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+\textbf{Actors} & User (primary); the Administrator provides the code\\
+\textbf{Preconditions} & The server is installed; the Administrator ran \code{mlv-server pair} less than 10 minutes ago\\
+\textbf{Postconditions} & The PC has a key pair and knows the server; the server knows the PC's public key\\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{enumerate}
+  \item The user runs \code{mlv-client pair mlv1-\ldots}; the system checks the code's checksum and
+        reads the server address, port, public key and one-time secret.
+  \item The system creates the settings folder (administrators only) and a key pair, if none exists.
+  \item The system sends one \code{HANDSHAKE\_INIT} whose encrypted payload carries the secret.
+  \item The server accepts the unknown key because the secret is valid, adds the key to its client
+        list and deletes the secret (a code works once).
+  \item The system saves the server's address and key; \code{mlv-client up} can now be used.
+\end{enumerate}
+\emph{E1} wrong or used code: no answer after 5 tries; nothing is saved.
 
 % ================================================================ 4
 \section{Non-functional requirements}
 \begin{center}
-\begin{tabularx}{\linewidth}{@{}l L@{}}
+\small
+\begin{tabularx}{\linewidth}{@{}l L L@{}}
 \toprule
-\thead{\textbf{Category}} & \thead{\textbf{Measurable requirement}}\\
+\thead{\textbf{Category}} & \thead{\textbf{Requirement}} & \thead{\textbf{As built / measured}}\\
 \midrule
-Performance & Aggregated throughput $\geq$ 80\,\% of the sum of the links, up to 1\,Gbit/s; added latency $\leq$ 10\,ms\\
-Reordering & Maximum buffer wait configurable, 50\,ms by default\\
-Availability & Loss of a link detected in under 1\,s; no TCP session broken as long as one link remains\\
-Security & ChaCha20-Poly1305, X25519 keys renewed every hour, anti-replay; a (key, nonce) pair is never used to encrypt two different messages; kill switch: no clear-text packet during an outage\\
-Resources & Client $\leq$ 10\,\% of one core at 100\,Mbit/s, $\leq$ 30\,MB of RAM\\
-Compatibility & Linux client (kernel $\geq$ 5.4) in v1, Windows 10/11 via Wintun in v2; server on Ubuntu 22.04+\\
-MTU & TUN MTU set to 1400 bytes by default so the header fits without fragmentation; configurable for links with a smaller path MTU (see Section~7.1)\\
-Maintainability & No clippy warnings, rustfmt, test coverage $\geq$ 70\,\%, \code{unsafe} code limited to the system layer\\
-Usability & Connect with a single command (\code{mlv connect}); configuration in a single TOML file\\
+Performance & Single-flow throughput $\geq$ 80\,\% of the sum of the links & Sandbox 88--93\,\%; real Linux PC 79\,\%; real Windows PC up to 85\,\% (Section~11)\\
+Reordering & Bounded wait for a missing packet & 100\,ms, with loss recovery inside that time (\code{NACK} after 10--60\,ms)\\
+Availability & Link loss detected in under 1\,s; no TCP session broken while one link remains & 750\,ms + at most 250\,ms; a ping keeps going (19--20 of 25 replies while a link dies)\\
+Security & ChaCha20-Poly1305, X25519, keys renewed every hour, anti-replay, a (key, nonce) pair never reused & All done; kill switch not done\\
+Resources & Light enough for a laptop and a small VPS & Static binaries of 2.3\,MB (Linux) and 4.6\,MB (Windows, with Wintun); not yet measured under load\\
+Compatibility & Linux client, Windows 10/11 client, Linux server & Fedora~43, Ubuntu~24.04, Windows~11 (Wintun 0.14.1)\\
+MTU & No fragmentation on any link & TUN MTU 1216 bytes: every message is at most 1280 bytes on the wire\\
+Maintainability & No clippy warnings, rustfmt, unit tests, \code{unsafe} limited to the system layer & 91 unit tests + 26 sandbox checks; \code{unsafe} only in \code{platform/windows.rs}\\
+Usability & Connect with a single command & \code{mlv-client pair <code>} once, then \code{mlv-client up}; no configuration file to edit\\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -312,25 +399,30 @@ Usability & Connect with a single command (\code{mlv connect}); configuration in
 % ================================================================ 5
 \section{Technical choices}
 \subsection{Technology stack}
-All code is written in Rust (stable toolchain), in a Cargo workspace with three crates: shared
-protocol, client and server.
+All code is written in Rust (stable toolchain, edition 2024), in a Cargo workspace with three
+crates: shared protocol, client and server. Several libraries planned in version~1 were replaced by
+a few lines of our own code, to keep the project small and readable (configuration files, command
+line, dashboard server).
 
 \begin{center}
+\small
 \begin{tabularx}{\linewidth}{@{}l l L@{}}
 \toprule
 \thead{\textbf{Component}} & \thead{\textbf{Choice}} & \thead{\textbf{Rationale}}\\
 \midrule
-Async runtime & tokio & TUN reads, one task per link and the scheduler run in parallel on all cores\\
-Virtual interface & tun-rs (Wintun on Windows) & A single TUN API for every target system\\
-Link sockets & socket2 & Access to \code{SO\_BINDTODEVICE} and binding by source IP\\
-Key exchange & snow (Noise IK) & Proven WireGuard pattern: X25519, ChaCha20-Poly1305, BLAKE2s\\
+Async runtime & tokio & TUN reads, one task per link and the timers run side by side on all cores\\
+Virtual interface & tun-rs (Wintun on Windows) & A single TUN API for Linux and Windows\\
+Link sockets & socket2 & Socket options: \code{SO\_BINDTODEVICE} (Linux), \code{IP\_UNICAST\_IF} (Windows)\\
+Key exchange & snow (Noise IK) & Proven WireGuard pattern: X25519, ChaCha20-Poly1305, BLAKE2s; built without C code\\
 Encryption & chacha20poly1305 & Encrypts and authenticates in one pass, fast without AES hardware\\
-Interfaces and routes & rtnetlink, IP Helper API & Links and routes managed from code, without shell commands\\
-Configuration, CLI & serde + toml, clap & Typed, validated configuration; sub-commands with help\\
-Dashboard & axum + WebSocket & Live statistics on 127.0.0.1\\
-Logging & tracing & Structured logs per session and per link\\
-Testing & cargo test, proptest, tc netem, iperf3 & Reordering tests, link simulation, single-flow throughput\\
+Windows API & windows-sys & Adapter list and socket options, pure Rust declarations\\
+Routes & \code{ip} (Linux), \code{netsh} (Windows) & The systems' own tools, easy to check by hand\\
+Configuration & Plain text files & A few \code{name value} lines, readable and editable without a library\\
+Dashboard & tokio TCP listener + one HTML page & A tiny HTTP server (3 addresses) on 127.0.0.1; the page is inside the binary\\
+Logging & Plain lines on standard output & Read with \code{journalctl -u mlv-server} on the VPS\\
+Testing & cargo test, a rootless sandbox with netem & Real binaries on simulated links, without root rights\\
 Server NAT & nftables & Address translation done by the kernel\\
+Distribution & musl static build, MinGW & One file per system, nothing to install\\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -348,217 +440,411 @@ mostly TCP. The TUN receives the IP packets of every application, including game
 lets a single download use every link. The sub-tunnels use UDP because carrying TCP inside TCP
 makes both layers retransmit at once and collapses throughput on lossy links.
 
-\textbf{Bound sockets and host routes.} Without binding, every socket leaves through the default
-route. Binding each socket to its interface forces it onto its link; a host route to the server
-prevents the tunnel traffic from looping back into the TUN.
+\textbf{Bound sockets.} Without binding, every socket leaves through the default route, which
+points into the tunnel once the VPN is up. Binding each socket to its card forces it onto its link
+and keeps the tunnel's own traffic out of the tunnel.
 
 \textbf{Scheduler and reordering buffer.} The scheduler estimates the delivery time on each link
-(RTT/2 + queued bytes / rate) and picks the earliest, rather than a round-robin that would overload
-the slow link. The remaining disorder is corrected by the buffer: without it, TCP would treat the
-disorder as loss and halve its throughput. The 50\,ms limit prevents a lost packet from blocking
-the flow.
+($\mathrm{RTT}/2 + \text{queued bytes}/\text{rate}$) and picks the earliest, rather than a round-robin
+that would overload the slow link. The remaining disorder is corrected by the buffer: without it,
+TCP would treat the disorder as loss and halve its throughput.
+
+\textbf{Loss recovery inside the tunnel.} The first real test showed that a home Wi-Fi loses 2--5\,\%
+of its packets at times. Each loss held the reorder buffer for its whole timeout and then reached
+TCP as a loss, and the download collapsed. The receiver now asks for a missing number (\code{NACK})
+and the sender re-sends the same encrypted bytes from a history, usually before TCP notices.
 
 \textbf{Encryption and header.} Because packets arrive out of order, the 64-bit sequence number
 serves at once as the nonce, as the input to the anti-replay window and as the reordering key. Each
 direction has its own key (Noise produces one per direction), and every message in a direction,
-data or control, takes its number from the same counter. The header also carries the session ID
-(which ties the links together), the link ID (statistics) and a send timestamp (RTT measurement
-without extra traffic).
-
-The fields that change from one copy of a packet to another (link ID, flags and timestamp) are kept
-out of the associated data. A packet that is sent more than once (redundancy mode, resending after a
-link is lost) is therefore encrypted only once, and the copies differ only in those unauthenticated
-fields. Re-encrypting a packet under the same nonce with different associated data would let an
-attacker forge messages, so the implementation never does it. Tampering with an unauthenticated
-field can at worst distort the statistics of one link.
+data or control, takes its number from the same counter. The fields that change from one copy of a
+packet to another (link ID, flags and timestamp) are kept out of the associated data, so a packet
+that is sent again is never encrypted twice (Figure~\ref{fig:once}).
 
 \textbf{Shared crate.} Client and server compile the same protocol code from \code{mlv-proto}, so
-they cannot drift apart.
+they cannot drift apart. The scheduler lives there too: the server uses the same algorithm for
+traffic going back to the client.
+
+\textbf{One layer for the operating system.} Everything that depends on Linux or Windows is in
+\code{mlv-client/src/platform/}, with the same functions in \code{linux.rs} and \code{windows.rs}.
+The rest of the client is identical on both systems, and the Windows build is type-checked after
+every change.
 
 % ================================================================ 6
 \section{Application architecture}
+\subsection{Deployment}
+Figure~\ref{fig:deploy} shows where each part runs in the real deployment used for the tests: the
+client on the user's PC, the server on an Azure virtual machine in Italy.
+
 \begin{figure}[h]
 \centering
 \begin{tikzpicture}[
-  box/.style={draw,rounded corners=3pt,align=center,font=\small,minimum height=1.0cm,inner sep=4pt},
-  key/.style={box,very thick,draw=mlvblue,fill=mlvlight},
-  arr/.style={-{Stealth[length=2.2mm]}},
-  darr/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}}]
-  % client
-  \node[box,text width=3.2cm] (app) at (0,0) {\textbf{Applications}\\unmodified};
-  \node[box,text width=3.6cm] (tun) at (4.3,0) {\textbf{TUN interface}\\captures all IP traffic};
-  \node[key,text width=3.9cm] (sch) at (9.0,0) {\textbf{Scheduler}\\numbers, encrypts, distributes};
-  \node[draw,rounded corners=5pt,fit=(app)(tun)(sch),inner sep=8pt,inner ysep=12pt,yshift=5pt] (cbox) {};
-  \node[anchor=north west,font=\small\bfseries] at (cbox.north west) {Client host};
-  \draw[darr] (app) -- (tun);
-  \draw[darr] (tun) -- (sch);
+  art/.style={draw,fill=white,font=\scriptsize,align=left,inner sep=3pt,text width=#1},
+  art/.default=3.7cm,
+  dev/.style={draw,thick,fill=mlvlight,rounded corners=2pt,inner sep=7pt},
+  cloud/.style={ellipse,draw,dashed,align=center,font=\scriptsize,minimum width=2.6cm,minimum height=1.0cm,fill=white}]
+  % PC
+  \node[art] (cli) at (0,0) {\guillemotleft executable\guillemotright\ \code{mlv-client up}\\tasks, scheduler, reorder buffer};
+  \node[art,below=2mm of cli] (tun) {\guillemotleft TUN\guillemotright\ \code{mlv0} 10.8.0.2/24, MTU 1216};
+  \node[art,below=2mm of tun] (dash) {dashboard \code{127.0.0.1:8099}};
+  \node[art,below=2mm of dash] (cfg) {settings: \code{/etc/mlv} or\\\code{C:\textbackslash ProgramData\textbackslash mlv}};
+  \node[art,below=4mm of cfg] (c1) {card 1: Wi-Fi or Ethernet};
+  \node[art,below=2mm of c1] (c2) {card 2: 4G phone (USB tethering)};
+  \begin{scope}[on background layer]
+    \node[dev,fit=(cli)(c2)] (pc) {};
+  \end{scope}
+  \node[anchor=south west,font=\small\bfseries,align=left] at (pc.north west) {\guillemotleft device\guillemotright\ User's PC (Linux or Windows)};
 
-  % server
-  \node[box,text width=3.2cm] (nat) at (0,-4.0) {\textbf{NAT}\\exits with the server's IP};
-  \node[key,text width=3.6cm] (reo) at (4.3,-4.0) {\textbf{Reordering}\\max.\ wait 50\,ms};
-  \node[box,text width=3.9cm] (rcv) at (9.0,-4.0) {\textbf{Multi-link reception}\\decrypts, anti-replay};
-  \node[draw,rounded corners=5pt,fit=(nat)(reo)(rcv),inner sep=8pt,inner ysep=12pt,yshift=5pt] (sbox) {};
-  \node[anchor=north west,font=\small\bfseries] at (sbox.north west) {Aggregation server (VPS)};
-  \draw[darr] (nat) -- (reo);
-  \draw[darr] (reo) -- (rcv);
+  % operators
+  \node[cloud] (isp1) at (5.0,-2.6) {home Internet\\provider};
+  \node[cloud] (isp2) at (5.0,-4.3) {mobile\\operator};
+  \draw (c1.east) -- (isp1.west);
+  \draw (c2.east) -- (isp2.west);
 
-  % links
-  \foreach \dx/\l in {-1.1/Wi-Fi,0/4G,1.1/Ethernet}{
-    \draw[darr] ($(sch.south)+(\dx,-0.35)$) -- node[fill=white,font=\scriptsize,inner sep=1.5pt]{\l} ($(rcv.north)+(\dx,0.55)$);
-  }
-  \node[font=\scriptsize,align=right,anchor=east] at (7.0,-2.0) {one encrypted UDP sub-tunnel per link\\same session, same virtual IP};
+  % VM
+  \node[art=3.9cm] (srv) at (10.0,0) {\guillemotleft systemd service\guillemotright\ \code{mlv-server serve}\\\code{-{}-config-dir /etc/mlv -{}-nat}};
+  \node[art=3.9cm,below=2mm of srv] (sudp) {UDP port 51820 on the public IP};
+  \node[art=3.9cm,below=2mm of sudp] (stun) {\guillemotleft TUN\guillemotright\ \code{mlv0} 10.8.0.1/24};
+  \node[art=3.9cm,below=2mm of stun] (snat) {NAT (nftables table \code{mlv\_nat})\\out of \code{eth0}};
+  \node[art=3.9cm,below=2mm of snat] (sconf) {settings \code{/etc/mlv}: key, clients,\\pairing secret};
+  \begin{scope}[on background layer]
+    \node[dev,fit=(srv)(sconf)] (vm) {};
+  \end{scope}
+  \node[anchor=south west,font=\small\bfseries,align=left] at (vm.north west) {\guillemotleft VM\guillemotright\ Azure D2s v3, Ubuntu 24.04};
 
-  % internet
-  \node[box,text width=2.6cm,minimum height=0.8cm] (inet) at (0,-6.6) {\textbf{Internet}};
-  \draw[darr] (nat.south) -- (inet.north);
+  \draw[arr] (isp1.east) -- (sudp.west);
+  \draw[arr] (isp2.east) -- (sudp.west);
+  \node[font=\scriptsize,align=center] at (6.95,0.1) {encrypted\\UDP, one\\sub-tunnel\\per link};
+
+  \node[cloud,solid,minimum width=3.2cm] (web) at (10.0,-6.0) {Internet\\(web sites, game servers)};
+  \draw[darr] (vm.south) -- node[right,font=\scriptsize,align=left]{plain traffic, source =\\the VM's public IP} (web.north);
 \end{tikzpicture}
-\caption{Client/server architecture (downstream traffic follows the reverse path)}
+\caption{Deployment diagram of the tested system}\label{fig:deploy}
+\end{figure}
+
+\subsection{Crates and modules}
+The code is split into three crates (Figure~\ref{fig:crates}): the shared protocol library, used by
+both programs, the client and the server. Only a handful of external libraries are used.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  mod/.style={draw,fill=white,font=\scriptsize\ttfamily,minimum width=2.15cm,minimum height=0.55cm,inner sep=2pt},
+  crate/.style={draw,thick,fill=mlvlight,rounded corners=3pt,inner sep=6pt}]
+  % mlv-proto
+  \foreach \n/\x in {header/0,crypto/2.35,handshake/4.7,replay/7.05,reorder/9.4,history/11.75}
+    \node[mod] (p-\n) at (\x,0) {\n.rs};
+  \foreach \n/\x in {scheduler/0,meter/2.35,control/4.7,pairing/7.05,lib/9.4}
+    \node[mod] (p-\n) at (\x,-0.8) {\n.rs};
+  \begin{scope}[on background layer]
+    \node[crate,fit=(p-header)(p-history)(p-scheduler)] (proto) {};
+  \end{scope}
+  \node[anchor=south west,font=\small\bfseries] at (proto.north west) {\code{mlv-proto} (library, shared)};
+
+  % mlv-client
+  \foreach \n/\x in {main/0,links/2.35,setup/4.7,linkctl/7.05}
+    \node[mod] (c-\n) at (\x,-3.0) {\n.rs};
+  \node[mod] (c-dash) at (0,-3.8) {dashboard.rs};
+  \node[mod,minimum width=2.3cm] (c-html) at (2.45,-3.8) {dashboard.html};
+  \node[mod,minimum width=3.9cm] (c-plat) at (6.15,-3.8) {platform/linux.rs, windows.rs};
+  \begin{scope}[on background layer]
+    \node[crate,fit=(c-main)(c-linkctl)(c-dash)(c-plat)] (client) {};
+  \end{scope}
+  \node[anchor=south west,font=\small\bfseries] at (client.north west) {\code{mlv-client} (PC)};
+
+  % mlv-server
+  \node[mod] (s-main) at (11.75,-3.0) {main.rs};
+  \node[mod] (s-setup) at (11.75,-3.8) {setup.rs};
+  \begin{scope}[on background layer]
+    \node[crate,fit=(s-main)(s-setup)] (server) {};
+  \end{scope}
+  \node[anchor=south west,font=\small\bfseries] at (server.north west) {\code{mlv-server} (VPS)};
+
+  \draw[dep] ($(client.north)+(0,0.45)$) -- node[ml,right]{\guillemotleft use\guillemotright} (client.north |- proto.south);
+  \draw[dep] ($(server.north)+(0,0.45)$) -- node[ml,right]{\guillemotleft use\guillemotright} (server.north |- proto.south);
+
+  \node[draw,dashed,font=\scriptsize,align=center,text width=13.2cm] at (5.875,-5.4)
+    {External crates: \code{tokio} (async), \code{tun-rs} (TUN, Wintun), \code{socket2} (socket options),
+     \code{snow} (Noise handshake), \code{chacha20poly1305} (encryption), \code{getrandom} (keys, secrets),
+     \code{windows-sys} (Windows only)};
+\end{tikzpicture}
+\caption{Component diagram: the three crates of the workspace}\label{fig:crates}
+\end{figure}
+
+\subsection{Inside the client}
+The client is a set of tokio tasks that share one \code{Shared} structure (Figure~\ref{fig:clienttasks}).
+The upload path reads packets from the TUN, encrypts them and sends each on the link the scheduler
+chooses. The download path has one receiver per link; the receivers feed a single reorder task,
+which writes the packets to the TUN in order. Other tasks probe the links, watch for failures,
+re-open cards that come back, and run the dashboard.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[stask/.style={box,font=\scriptsize,text width=2.3cm,minimum height=1.15cm}]
+  \node[key,text width=1.5cm] (tun) at (0,-1.6) {TUN\\\code{mlv0}};
+  \node[box,text width=2.6cm] (up) at (3.4,0) {\code{tun\_to\_links}\\seal, choose a link};
+  \node[key,text width=2.6cm,font=\scriptsize] (sch) at (3.4,1.5) {Scheduler\\earliest delivery};
+  \node[box,text width=2.6cm] (ro) at (3.4,-3.2) {\code{reorder\_to\_tun}\\reorder buffer, NACKs};
+  \node[box,text width=2.6cm] (rx) at (7.0,-3.2) {\code{link\_receiver}\\one per link};
+  \node[box,text width=1.9cm,minimum height=4.0cm] (socks) at (10.4,-1.6) {link sockets\\one per link,\\each bound\\to its card};
+  \draw[arr] (tun.north) |- node[ml,pos=0.75]{packets from apps} (up.west);
+  \draw[darr,dashed] (up) -- node[ml,right]{which link?} (sch);
+  \draw[arr] (up.east) -- node[ml]{sealed \code{DATA}} (up.east -| socks.west);
+  \draw[arr] (rx.east -| socks.west) -- (rx.east);
+  \draw[arr] (rx.west) -- node[ml]{channel} (ro.east);
+  \draw[arr] (ro.west) -| node[ml,pos=0.25]{in order} (tun.south);
+  \draw[darr] (socks.east) -- ++(0.8,0) node[right,font=\scriptsize,align=left]{to / from\\the server};
+
+  \node[stask] (pr) at (-0.3,-5.2) {\code{prober} (per link)\\\code{PROBE} every 100\,ms};
+  \node[stask] (lm) at (2.4,-5.2) {\code{link\_monitor}\\down after 750\,ms,\\reconnect, re-key};
+  \node[stask] (lk) at (5.1,-5.2) {\code{link\_keeper}\\re-opens a card\\that came back};
+  \node[stask] (dc) at (7.8,-5.2) {dashboard\\\code{controller}\\every 0.5\,s};
+  \node[stask] (http) at (10.4,-5.2) {\code{serve}\\HTTP on\\127.0.0.1:8099};
+  \node[draw,fill=mlvlight,minimum width=13.4cm,font=\scriptsize,align=center] (sh) at (5.05,-6.8)
+    {\code{Shared} (one copy, shared with \code{Arc}): session keys and sequence counter, scheduler,
+     link sockets, counters, settings};
+  \foreach \t in {pr,lm,lk,dc,http} \draw[dashed] (\t.south) -- (\t.south |- sh.north);
+\end{tikzpicture}
+\caption{Tasks of the client and the paths of the packets}\label{fig:clienttasks}
+\end{figure}
+
+\subsection{Inside the server}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[st/.style={box,font=\scriptsize,text width=2.1cm,minimum height=1.15cm}]
+  \node[st] (sock) at (0,0) {UDP socket\\port 51820\\(all links)};
+  \node[st] (rcv) at (2.6,0) {receiver: replay,\\decrypt, learn the\\link's address};
+  \node[st] (reo) at (5.2,0) {reorder buffer\\and NACKs};
+  \node[st] (stun) at (7.8,0) {TUN \code{mlv0}\\10.8.0.1};
+  \node[st] (nat) at (10.4,0) {NAT out of\\\code{eth0}};
+  \draw[arr] (sock) -- (rcv);
+  \draw[arr] (rcv) -- (reo);
+  \draw[arr] (reo) -- (stun);
+  \draw[darr] (stun) -- (nat);
+  \draw[darr] (nat.east) -- ++(0.7,0) node[right,font=\scriptsize]{Internet};
+  \draw[darr] (sock.west) -- ++(-0.7,0) node[left,font=\scriptsize,align=right]{client's\\links};
+
+  \node[st,text width=3.3cm] (out) at (5.2,-2.1) {\code{tun\_to\_links}: seal, choose a link with the server's scheduler};
+  \draw[arr] (stun.south) |- (out.east);
+  \draw[arr] (out.west) -| (sock.south);
+
+  \node[st,text width=2.9cm] (ses) at (1.0,-3.9) {\code{Session}: keys, replay window, link addresses, scheduler, history};
+  \node[st] (chk) at (4.4,-3.9) {\code{checker}\\every 250\,ms:\\link down?};
+  \node[st] (pairing) at (7.1,-3.9) {pairing: valid\\secret $\Rightarrow$ new\\client key};
+  \node[st] (stats) at (9.8,-3.9) {statistics line\\every 2\,s};
+  \draw[dashed] (chk.west) -- (ses.east);
+\end{tikzpicture}
+\caption{Paths of the packets inside the server}\label{fig:servertasks}
+\end{figure}
+The server keeps one session at a time. Probes from the client carry the client's measured RTT and
+the download ceiling of each link; the answers carry, for every link, the queue delay the server
+measured on the client's uploads.
+
+\subsection{Main data structures}
+Figure~\ref{fig:classes} is a class diagram of the main structures (Rust \code{struct}s; Rust has no
+inheritance, so only composition and use appear).
+
+\begin{figure}[p]
+\centering
+\begin{tikzpicture}
+  % row 1
+  \node[uclass,anchor=north] (hdr) at (0,0) {\textbf{Header}
+    \nodepart{second} msg\_type: MsgType\\flags: u8\\link\_id: u16\\session\_id: u32\\seq: u64\\timestamp\_ms: u32
+    \nodepart{third} encode() $\to$ [u8; 20]\\decode(bytes) $\to$ Header\\set\_copy\_fields(msg, link, ms)};
+  \node[uclass,anchor=north] (cip) at (5.2,0) {\textbf{Cipher}
+    \nodepart{second} key: ChaCha20-Poly1305 key\\(one per direction)
+    \nodepart{third} seal(header, payload) $\to$ bytes\\open(header, bytes) $\to$ payload};
+  \node[uclass,anchor=north] (rep) at (10.4,0) {\textbf{ReplayWindow}
+    \nodepart{second} top: u64 (highest seen)\\bits: 4096-bit bitmap
+    \nodepart{third} check(seq) $\to$ bool\\mark(seq) $\to$ bool};
+  % row 2
+  \node[uclass,anchor=north] (ses) at (0,-3.9) {\textbf{Session} (client)
+    \nodepart{second} id: u32\\send\_cipher: Cipher\\recv\_cipher: Cipher\\replay: ReplayWindow\\next\_seq: u64\\history: SentHistory
+    \nodepart{third} (made by the handshake)};
+  \node[uclass,anchor=north] (his) at (5.2,-3.9) {\textbf{SentHistory}
+    \nodepart{second} last 8192 messages: seq,\\first link, copies sent, bytes
+    \nodepart{third} record(seq, link, msg)\\resend(seq) $\to$ Resend?};
+  \node[uclass,anchor=north] (reo) at (10.4,-3.9) {\textbf{ReorderBuffer}
+    \nodepart{second} next: u64 (expected)\\held: seq $\to$ packet (max 4096)\\missing: when asked, tries
+    \nodepart{third} push(seq, slot, now)\\on\_timeout(now)\\to\_request(now, retry, max)\\set\_nack\_delay(d)};
+  % row 3
+  \node[uclass,anchor=north] (sch) at (0,-7.4) {\textbf{Scheduler}
+    \nodepart{second} links: Vec<LinkState>\\queue\_drops: u64
+    \nodepart{third} choose(len, now) $\to$ link?\\choose\_avoiding(len, now, link)\\adapt(link, measured, now)\\rtt\_sample(link, rtt)\\set\_up, set\_enabled, set\_max\_rate};
+  \node[uclass,anchor=north] (lst) at (5.2,-7.4) {\textbf{LinkState}
+    \nodepart{second} rate, max\_rate: bytes/s\\rtt: smallest round trip\\queued: bytes\\up, enabled: bool
+    \nodepart{third} delivery time =\\RTT/2 + queued / rate};
+  \node[uclass,anchor=north] (qm) at (10.4,-7.4) {\textbf{QueueMeter}
+    \nodepart{second} smallest delay seen\\sum and count since last report
+    \nodepart{third} add(sent ms, arrived ms)\\take\_average\_us() $\to$ u32?};
+  % row 4
+  \node[uclass,anchor=north] (pc) at (0,-12.0) {\textbf{PairingCode}
+    \nodepart{second} server: IPv4 address + port\\server\_key: [u8; 32]\\secret: [u8; 16]
+    \nodepart{third} encode() $\to$ \code{"mlv1-..."}\\decode(text) $\to$ PairingCode};
+  \node[uclass,anchor=north] (dash) at (5.2,-12.0) {\textbf{Dash} (client)
+    \nodepart{second} rx, tx: per-link byte counters\\tun\_rx, tun\_tx\\state: settings, usage, history
+    \nodepart{third} count\_rx / count\_tx(link, n)\\count\_tun\_rx / count\_tun\_tx(n)};
+  \node[uclass,anchor=north] (set) at (10.4,-12.0) {\textbf{Settings}
+    \nodepart{second} links: card $\to$ LinkSettings\\\quad (enabled, down, up, cap\_mb)\\reset\_day: 1--28
+    \nodepart{third} load(dir), save(dir)\\link(card) $\to$ LinkSettings};
+
+  % relations
+  \draw[-{Diamond[length=3mm,width=2mm]}] (cip.south west) -- node[ml,pos=0.3]{2} (ses.north east);
+  \draw[-{Diamond[length=3mm,width=2mm]}] (rep.south) .. controls +(0,-1.4) and +(2,1.2) .. (ses.north east);
+  \draw[-{Diamond[length=3mm,width=2mm]}] (his.west) -- (ses.east |- his.west);
+  \draw[dep] (cip.west) -- node[ml,above]{\guillemotleft use\guillemotright} (hdr.east |- cip.west);
+  \draw[-{Diamond[length=3mm,width=2mm]}] (lst.west) -- node[ml,pos=0.4,above]{*} (sch.east |- lst.west);
+  \draw[-{Diamond[length=3mm,width=2mm]}] (set.west) -- (dash.east |- set.west);
+\end{tikzpicture}
+\caption{Class diagram of the main data structures}\label{fig:classes}
 \end{figure}
 
 \subsection{File tree}
-The project lives in a single repository: \code{mlv-proto} is shared, while \code{mlv-client} and
-\code{mlv-server} each produce an executable.
-
 \begin{center}
 \begin{minipage}[t]{0.49\linewidth}
 \scriptsize
 \begin{verbatim}
 multilink-vpn/
-|-- Cargo.toml        (workspace)
+|-- Cargo.toml          (workspace)
 |-- crates/
-|   |-- mlv-proto/    (shared)
-|   |   |-- header.rs     header
-|   |   |-- handshake.rs  Noise IK
-|   |   |-- crypto.rs     nonce = sequence
+|   |-- mlv-proto/src/  (shared)
+|   |   |-- lib.rs        TUN_MTU = 1216
+|   |   |-- header.rs     20-byte header
+|   |   |-- crypto.rs     ChaCha20-Poly1305
+|   |   |-- handshake.rs  Noise IK, keys
 |   |   |-- replay.rs     anti-replay window
-|   |   |-- reorder.rs    buffer + timeout
-|   |   `-- control.rs    keepalive, probes
-|   |-- mlv-client/
-|   |   |-- main.rs, cli.rs, config.rs
-|   |   |-- daemon.rs     wires the tasks
-|   |   |-- tun/          linux.rs, windows.rs
-|   |   |-- links/        discovery, socket,
-|   |   |                 probe (RTT, loss)
-|   |   |-- scheduler/    earliest, redundant,
-|   |   |                 backup
-|   |   |-- routing/      linux.rs, windows.rs
-|   |   |-- killswitch.rs
-|   |   |-- stats.rs
-|   |   `-- dashboard/    axum + index.html
+|   |   |-- reorder.rs    buffer, NACK list
+|   |   |-- history.rs    sent messages
+|   |   |-- scheduler.rs  earliest delivery
+|   |   |-- meter.rs      queue delay
+|   |   |-- control.rs    PROBE, ACK, NACK
+|   |   `-- pairing.rs    pairing code
+|   |-- mlv-client/src/
+|   |   |-- main.rs       tasks, run()
+|   |   |-- links.rs      card=down/up, sockets
+|   |   |-- setup.rs      pair, find links
+|   |   |-- linkctl.rs    settings, usage
+|   |   |-- dashboard.rs  counters, HTTP
+|   |   |-- dashboard.html
+|   |   `-- platform/     mod.rs, linux.rs,
+|   |                     windows.rs
+|   |-- mlv-client/wintun/  wintun.dll
 \end{verbatim}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.49\linewidth}
 \scriptsize
 \begin{verbatim}
-|   `-- mlv-server/
-|       |-- main.rs, cli.rs, config.rs
-|       |-- listener.rs  dispatch to session
-|       |-- session.rs   links, keys, order
-|       |-- scheduler.rs return distribution
-|       |-- tun.rs       server TUN
-|       |-- nat.rs       nftables rule
-|       |-- keys.rs      server/client keys
-|       `-- admin.rs     local socket (CLI)
-|-- config/   client/server.example.toml
-|-- deploy/   Dockerfile, docker-compose.yml,
-|             mlv-server.service, install.sh
-|-- scripts/netem/  link simulations
-|-- docs/     protocol.md, self-hosting.md
-|-- .github/workflows/ci.yml
-`-- README.md, SECURITY.md, LICENSE
+|   `-- mlv-server/src/
+|       |-- main.rs       tasks, sessions
+|       `-- setup.rs      install, pair,
+|                         uninstall
+|-- scripts/
+|   |-- build-release.sh  static builds
+|   |-- sandbox-test.sh   26 checks
+|   |-- netns.sh          test network
+|   |-- nat.sh            server NAT
+|   |-- server-setup.sh   (older setup)
+|   `-- link-monitor.py   live graphs
+|-- docs/
+|   |-- multilink-vpn-spec.tex / .pdf
+|   |-- rust-notes.md     glossary
+|   `-- azure.md          deployment
 \end{verbatim}
 \end{minipage}
 \end{center}
 
-\subsection{Prototype files and their roles}
-The tree above is the target for the full product. The prototype (milestones M1--M8) uses a smaller
-set of files, listed below. The scheduler lives in \code{mlv-proto} rather than in the client,
-because the server uses the same algorithm for traffic going back to the client.
-
-\begin{center}
-\small
-\begin{tabularx}{\linewidth}{@{}l L@{}}
+\subsection{Files and their roles}
+{\small
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.5cm}>{\raggedright\arraybackslash}p{12.4cm}@{}}
 \toprule
 \thead{\textbf{File}} & \thead{\textbf{Role}}\\
 \midrule
+\endhead
 \multicolumn{2}{@{}l}{\textit{Workspace}}\\
-\code{Cargo.toml} & Declares the three crates and the shared dependency versions (tokio, tun-rs, socket2, snow, chacha20poly1305).\\
+\code{Cargo.toml} & Declares the three crates and the shared dependency versions; build profiles (debug optimised, or encryption is too slow).\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-proto} (shared library)}}\\
-\code{src/lib.rs} & Entry point of the library: lists its modules; small helper that describes an IP packet for the logs.\\
-\code{src/header.rs} & The 20-byte header put in front of every message (type, flags, link ID, session ID, sequence number, timestamp), and its conversion to and from bytes. The sequence number lets the receiver restore the order of packets that overtook each other on links of different speeds.\\
-\code{src/reorder.rs} & Reorder buffer: holds messages that arrive early, releases them in sequence order, lists the missing numbers to ask for again (loss recovery), and skips a missing one after 100\,ms so a lost packet cannot block the tunnel.\\
-\code{src/history.rs} & The last 8192 messages sent, so a lost one can be sent again: the same encrypted bytes, on the fastest link, when the receiver asks for it with a \code{NACK}; if it has to ask again, on another link than the original one.\\
-\code{src/pairing.rs} & The one-time pairing code (\code{mlv1-\ldots}): server address, port and public key plus a one-time secret, written in base32 with a checksum.\\
-\code{src/meter.rs} & Measures how long the messages of each link waited in queues on the way (arrival time minus send time, compared with the fastest message seen), for rate adaptation in both directions.\\
-\code{src/scheduler.rs} & Earliest-delivery scheduler: for each outgoing message, picks the link with the smallest $\mathit{RTT}/2 + \mathit{queued}/\mathit{rate}$ and keeps track of each link's queue; drops a new packet at the entrance when every link already holds more than 30\,ms, so TCP still sees congestion; lowers or raises each link's rate (up to the command-line rate) from the queue delay the receiver measures.\\
-\code{src/control.rs} & Contents of the control messages: \code{PROBE} and \code{PROBE\_ACK} (every 100\,ms, to measure each link's round-trip time and report its queue delay) and \code{NACK} (the sequence numbers to send again).\\
-\code{src/handshake.rs} & Noise IK handshake: client and server prove who they are with their X25519 key pairs and obtain one secret key per direction; key files and the replay-proof timestamp of \code{HANDSHAKE\_INIT}.\\
+\code{src/lib.rs} & Lists the modules; the tunnel MTU (1216), computed so a full message is 1280 bytes on the wire.\\
+\code{src/header.rs} & The 20-byte header put in front of every message and its conversion to and from bytes; patches the per-copy fields of a re-sent copy.\\
 \code{src/crypto.rs} & Encrypts and authenticates one message with ChaCha20-Poly1305 (nonce = sequence number, associated data = type + session ID + sequence).\\
-\code{src/replay.rs} & Anti-replay window: a 4096-bit bitmap of recently accepted sequence numbers, so a recorded message sent again is dropped.\\
+\code{src/handshake.rs} & Noise IK handshake: both sides prove who they are with their X25519 key pairs and obtain one key per direction; key files; the replay-proof timestamp (and pairing secret) of \code{HANDSHAKE\_INIT}.\\
+\code{src/replay.rs} & Anti-replay window: a 4096-bit bitmap of recently accepted sequence numbers, so a recorded message, or a second copy, is dropped.\\
+\code{src/reorder.rs} & Reorder buffer: holds early messages, releases them in order, lists the missing numbers to ask for again, and skips a missing one after 100\,ms so a lost packet cannot block the tunnel.\\
+\code{src/history.rs} & The last 8192 messages sent, so a lost one can be sent again: the same encrypted bytes; a second copy avoids the original link.\\
+\code{src/scheduler.rs} & Earliest-delivery scheduler; each link's queue, rate and ceiling; the entry limit; rate adaptation; links switched on or off.\\
+\code{src/meter.rs} & Measures how long the messages of each link waited in queues on the way, for rate adaptation.\\
+\code{src/control.rs} & Contents of \code{PROBE}, \code{PROBE\_ACK} and \code{NACK}.\\
+\code{src/pairing.rs} & The one-time pairing code: server address, port, public key and secret, in base32 with a checksum.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-client} (runs on the user's PC)}}\\
-\code{src/main.rs} & Does the handshake with the server, creates the TUN interface \code{mlv0} (10.8.0.2) and runs the client tasks: TUN $\rightarrow$ scheduler $\rightarrow$ links, one receiver and one prober per link, reorder buffer $\rightarrow$ TUN, a link monitor (link down after 750\,ms of silence, back up when answers return, new handshake if every link is silent for 3\,s or every hour to renew the keys), a keeper per link that re-opens it when its network card comes back, statistics.\\
-\code{src/links.rs} & Reads the \code{card=down/up} arguments and opens one UDP socket per link, bound to its network card so each link's traffic really leaves through that card.\\
-\code{src/setup.rs} & \code{pair} (joins a server with a pairing code and saves the settings) and finding the links for \code{up} (every card with its own default route).\\
-\code{src/linkctl.rs} & The user's choices per link (on/off, download and upload speed limits, monthly data cap) and the data used this month, saved as two small text files (\code{links.conf}, \code{usage}); works out when the monthly period starts again.\\
-\code{src/dashboard.rs} & The client's dashboard: counts the bytes of every link and of the tunnel, every 0.5\,s turns them into speeds, adds them to the month's usage, switches off a link over its cap and applies the user's choices to the scheduler; serves the page on \code{http://localhost:8099} (local only).\\
-\code{src/dashboard.html} & The dashboard page (one file inside the program): a tile per link with live speeds, data used and the settings, and download/upload charts of the last 2 minutes.\\
-\code{src/platform/} & Everything that depends on the operating system (socket binding, network cards, routes, settings folder): \code{linux.rs}, and \code{windows.rs} for the Windows client (adapter list, \code{IP\_UNICAST\_IF}, routes with \code{netsh}, the Wintun driver carried inside the \code{.exe}).\\
+\code{src/main.rs} & Commands (\code{pair}, \code{up}, \code{genkey}, older form); handshake; TUN; the client tasks of Figure~\ref{fig:clienttasks}; failover, reconnection, hourly re-key.\\
+\code{src/links.rs} & Reads the \code{card=down/up} arguments and opens one UDP socket per link, bound to its card.\\
+\code{src/setup.rs} & \code{pair} (joins a server with a pairing code and saves the settings) and finding the links for \code{up}.\\
+\code{src/linkctl.rs} & The user's choices per link (on/off, speed limits, monthly cap) and the data used this month, as two small text files.\\
+\code{src/dashboard.rs} & Counts the bytes of every link and of the tunnel, applies the user's choices every 0.5\,s, serves the page and its small API on \code{127.0.0.1:8099}.\\
+\code{src/dashboard.html} & The dashboard page, carried inside the program.\\
+\code{src/platform/} & Everything that depends on the operating system: \code{linux.rs} and \code{windows.rs} (Section~10).\\
+\code{wintun/} & \code{wintun.dll} 0.14.1 (WireGuard's TUN driver for Windows), embedded in the \code{.exe}, and its licence.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-server} (runs on the VPS)}}\\
-\code{src/setup.rs} & \code{install} (system service, settings in \code{/etc/mlv}, NAT), \code{pair} (prints a one-time pairing code), \code{uninstall}.\\
-\code{src/main.rs} & Creates the TUN interface \code{mlv0} (10.8.0.1), listens on UDP port 51820, accepts handshakes only from allowed client keys, decrypts and checks every message, learns the client's session and the address of each of its links, answers probes, reorders incoming traffic, spreads return traffic over the links with its own scheduler and stops using a link that has gone silent.\\
+\code{src/main.rs} & TUN \code{mlv0} (10.8.0.1), UDP port 51820; handshakes from allowed keys (or with a valid pairing secret); decrypts and checks every message; learns each link's address; answers probes; reorders; spreads return traffic with its own scheduler; failover.\\
+\code{src/setup.rs} & \code{install} (copies itself to \code{/usr/local/bin}, settings in \code{/etc/mlv}, systemd service), \code{pair} (prints a one-time code), \code{uninstall}, and NAT for \code{serve -{}-nat}.\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{scripts/}}}\\
-\code{build-release.sh} & Builds both programs as single static files (\code{dist/}).\\
-\code{server-setup.sh} & Older deployable script (replaced by \code{mlv-server install}): sets up and starts the server on a fresh Ubuntu VPS in one command (packages, Rust, release build, server key, firewall, NAT, server).\\
-\code{nat.sh} & Deployable part: turns on IP forwarding and NAT (nftables) on the server, so tunnel traffic reaches the Internet with the server's address.\\
-\code{netns.sh} & Simulation only: builds the test network on one computer (client and server namespaces, two links slowed down with netem, an Internet connection for the server).\\
-\code{sandbox-test.sh} & Automatic test without root rights: runs the real programs and scripts in a private sandbox and checks pings, a 20\,MB download, NAT, the split across links, the speed gain, that the traffic is unreadable on the cable, that replays are dropped, that unknown keys are refused, that a ping survives a link failure and that the client reconnects after a server restart.\\
+\code{build-release.sh} & Builds the static Linux programs and the Windows \code{.exe} into \code{dist/}.\\
+\code{sandbox-test.sh} & Automatic test without root rights: the real programs on simulated links, 26 checks (Section~11).\\
+\code{netns.sh} & Simulation only: the test network on one computer, with links slowed down by netem.\\
+\code{nat.sh} & Turns on IP forwarding and NAT (nftables) on a server by hand.\\
+\code{server-setup.sh} & Older one-command server setup, replaced by \code{mlv-server install}.\\
+\code{link-monitor.py} & Live per-link graphs read from the system's counters (used before the built-in dashboard).\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{docs/}}}\\
-\code{multilink-vpn-spec.tex} & This specification (source of the PDF).\\
+\code{multilink-vpn-}\-\code{spec.tex} & This specification (source of the PDF).\\
 \code{rust-notes.md} & Glossary of the Rust terms used in the project, with their C equivalents.\\
-\code{azure.md} & How to deploy the server on an Azure virtual machine and run the client on a real PC.\\
+\code{azure.md} & How to create the Azure VM, install the server and connect a PC.\\
 \bottomrule
-\end{tabularx}
-\end{center}
+\end{longtable}
+}
 
 \subsection{Files on an installed system}
 \begin{center}
+\small
 \begin{tabularx}{\linewidth}{@{}l l L@{}}
 \toprule
 \thead{\textbf{Side}} & \thead{\textbf{Path}} & \thead{\textbf{Contents}}\\
 \midrule
-Client & \code{/etc/mlv/client.toml} & Server address and key, private key, links, mode (mode 600)\\
-Server & \code{/etc/mlv/server.toml} & Listening port, virtual subnet, egress interface\\
-Server & \code{/var/lib/mlv/server.key} & Private key, generated on first start\\
-Server & \code{/var/lib/mlv/clients/<name>.pub} & One key per client; revocation deletes it\\
+Client & \code{client.key} & The PC's key pair (readable by administrators only)\\
+Client & \code{client.conf} & \code{server <ip:port>} and \code{server\_key <hex>}, written by \code{pair}\\
+Client & \code{links.conf} & \code{reset\_day N} and one line per link: \code{link <card> enabled=1 down=0 up=0 cap\_mb=0}\\
+Client & \code{usage} & \code{period YYYY-MM-DD} and one line per link: \code{<card> <bytes>}\\
+Server & \code{/usr/local/bin/mlv-server} & The installed program\\
+Server & \code{/etc/systemd/system/mlv-server.service} & Starts \code{mlv-server serve -{}-config-dir /etc/mlv -{}-nat} at boot\\
+Server & \code{/etc/mlv/server.key}, \code{server.conf} & Key pair; listening port\\
+Server & \code{/etc/mlv/clients} & One allowed client public key per line\\
+Server & \code{/etc/mlv/pairing} & \code{<secret> <expiry>} of the current pairing code (deleted once used)\\
 \bottomrule
 \end{tabularx}
 \end{center}
+The client's folder is \code{/etc/mlv} on Linux and \code{C:\textbackslash ProgramData\textbackslash mlv} on Windows.
 
 % ================================================================ 7
 \section{Communication protocol}
 The MLV protocol is carried in UDP datagrams. Each datagram has a clear-text header followed by the
-encrypted payload. It is defined once in the \code{mlv-proto} crate and published in
-\code{docs/protocol.md}.
+encrypted payload. It is defined once in the \code{mlv-proto} crate.
 
 \subsection{Header format}
 The header has two parts. The \emph{authenticated} fields (type, session ID, sequence number) are
 passed to the AEAD cipher as associated data: the server can read them to route the packet, but any
 change is detected. The \emph{per-copy} fields (flags, link ID, timestamp) are rewritten for each
 link a datagram is sent on and are not part of the associated data, so a packet sent twice never
-has to be encrypted twice (see Section~5.2). Flags carry only per-copy hints; anything that changes
-how the payload is interpreted is encoded in the type.
+has to be encrypted twice. The only flag is \code{NOT\_HEARING} (bit 0x01), set by the client on the
+probes of a link that receives nothing, so the server stops using that link too.
 
-With the header (20 bytes), the authentication tag (16), UDP (8) and IPv4 (20), a 1400-byte packet
-becomes 1464 bytes on the link, under the usual 1500-byte MTU; hence the TUN MTU of 1400
-(Section~4). Over an IPv6 link the outer header is 40 bytes and the datagram is 1484 bytes, which
-still fits. Some mobile and PPPoE links have a smaller path MTU: the TUN MTU is therefore
-configurable, and the client lowers it when path MTU discovery on any active link reports a value
-below what is needed.
+With the header (20 bytes), the authentication tag (16), UDP (8) and IPv4 (20), a packet of 1216
+bytes becomes exactly 1280 bytes on the link, the smallest MTU an IPv6-capable path must carry.
+Version~1 planned a TUN MTU of 1400 bytes; the first Azure test showed why it was too large: the
+1464-byte datagrams were fragmented on the way, the fragments were lost, and pings worked while web
+pages hung.
 
 \begin{figure}[h]
 \centering
@@ -566,259 +852,847 @@ below what is needed.
   f/.style={draw,font=\footnotesize,align=center},
   aad/.style={fill=mlvaad},
   cp/.style={fill=white}]
-  % bit ruler
   \foreach \b in {0,8,16,24} \node[font=\scriptsize,anchor=south] at (\b+0.5,0.05) {\b};
   \node[font=\scriptsize,anchor=south] at (31.5,0.05) {31};
-  % row 0
   \draw[f,aad] (0,0) rectangle (8,-1);   \node[font=\footnotesize] at (4,-0.5) {Type};
   \draw[f,cp]  (8,0) rectangle (16,-1);  \node[font=\footnotesize] at (12,-0.5) {Flags};
   \draw[f,cp]  (16,0) rectangle (32,-1); \node[font=\footnotesize] at (24,-0.5) {Link ID};
-  % row 1
   \draw[f,aad] (0,-1) rectangle (32,-2); \node[font=\footnotesize] at (16,-1.5) {Session ID (32 bits)};
-  % rows 2-3
   \draw[f,aad] (0,-2) rectangle (32,-4);
   \node[font=\footnotesize,align=center] at (16,-3) {\textbf{Sequence number (64 bits)}\\nonce, anti-replay and reordering};
-  % row 4
   \draw[f,cp]  (0,-4) rectangle (32,-5); \node[font=\footnotesize] at (16,-4.5) {Send timestamp (32 bits, ms)};
-  % payload
   \draw[dashed] (0,-5) rectangle (32,-6.6);
-  \node[font=\footnotesize,align=center] at (16,-5.8) {IP packet encrypted with ChaCha20-Poly1305\\+ authentication tag (16 bytes)};
-  % brace
+  \node[font=\footnotesize,align=center] at (16,-5.8) {payload encrypted with ChaCha20-Poly1305 (at most 1216 bytes)\\+ authentication tag (16 bytes)};
   \draw[decorate,decoration={brace,amplitude=5pt}] (32.4,0) -- (32.4,-5)
      node[midway,right=7pt,font=\scriptsize,align=left] {header\\20 bytes};
-  % legend
   \draw[fill=mlvaad] (0,-7.3) rectangle (1.2,-7.8);
   \node[anchor=west,font=\scriptsize] at (1.4,-7.55) {authenticated (associated data)};
   \draw (15,-7.3) rectangle (16.2,-7.8);
   \node[anchor=west,font=\scriptsize] at (16.4,-7.55) {per-copy, outside the associated data};
 \end{tikzpicture}
-\caption{Structure of an MLV datagram (one row = 32 bits)}
+\caption{Structure of an MLV datagram (one row = 32 bits)}\label{fig:header}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[sb/.style={box,font=\scriptsize,text width=2.5cm}]
+  \node[sb,text width=1.8cm] (pk) at (0,0) {IP packet\\(up to 1216 B)};
+  \node[key,font=\scriptsize,text width=2.8cm] (seal) at (3.3,0) {seal \textbf{once}\\nonce = seq 42\\AAD = type, session, seq};
+  \node[sb,text width=2.3cm] (msg) at (6.6,0) {header + cipher\-text + tag\\kept in the history};
+  \node[sb] (c1) at (10.0,0.85) {copy 1: link 0 (4G)\\timestamp 105\,ms};
+  \node[sb] (c2) at (10.0,-0.85) {copy 2: link 1 (Wi-Fi)\\timestamp 148\,ms\\after a \code{NACK}};
+  \node[sb,text width=2.5cm] (rv) at (13.4,0) {receiver: the first valid copy is used, the other is dropped by the replay window};
+  \draw[arr] (pk) -- (seal);
+  \draw[arr] (seal) -- (msg);
+  \draw[arr] (msg.east) -- (c1.west);
+  \draw[arr] (msg.east) -- (c2.west);
+  \draw[arr] (c1.east) -- (rv.west);
+  \draw[arr] (c2.east) -- (rv.west);
+\end{tikzpicture}
+\caption{Encrypt once per sequence number: copies differ only in their per-copy fields}\label{fig:once}
 \end{figure}
 
 \subsection{Message types}
 \begin{center}
-\begin{tabularx}{\linewidth}{@{}l l L@{}}
+\small
+\begin{tabularx}{\linewidth}{@{}l c l L@{}}
 \toprule
-\thead{Message} & \thead{Direction} & \thead{Role}\\
+\thead{Message} & \thead{Code} & \thead{Direction} & \thead{Payload and role}\\
 \midrule
-\code{HANDSHAKE\_INIT} & client $\to$ server & First Noise IK message: ephemeral key, encrypted client identity\\
-\code{HANDSHAKE\_RESP} & server $\to$ client & Noise response; carries the session ID and the virtual IP address\\
-\code{LINK\_ADD} & client $\to$ server & Attaches a new link to an existing session\\
-\code{DATA} & both & Encrypted, numbered IP packet\\
-\code{PROBE} / \code{PROBE\_ACK} & both & Measures a link's RTT and throughput\\
-\code{KEEPALIVE} & both & Sent every 250\,ms on an idle link; 3 missed = link declared lost\\
-\code{LINK\_DOWN} & both & Removes a link from the session (loss or deactivation)\\
-\code{REKEY} & both & Renews the session keys (every hour)\\
-\code{CLOSE} & both & Ends the session and releases the virtual address\\
+\code{DATA} & 1 & both & One encrypted IP packet\\
+\code{PROBE} & 2 & client $\to$ server & Every 100\,ms on every link: send time, measured RTT, download ceiling of the link, average download queue delay (20 bytes)\\
+\code{PROBE\_ACK} & 3 & server $\to$ client & Echo of the send time (RTT), and the upload queue delay of \emph{every} link that brought messages\\
+\code{HANDSHAKE\_INIT} & 4 & client $\to$ server & Noise IK first message; its encrypted payload is the client's clock (replay protection) and, when pairing, the one-time secret. Not sealed: session 0, seq 0\\
+\code{HANDSHAKE\_RESP} & 5 & server $\to$ client & Noise answer; payload = the session ID chosen by the server (random, never 0)\\
+\code{NACK} & 6 & both & Up to 64 sequence numbers the receiver is missing and asks for again\\
 \bottomrule
 \end{tabularx}
 \end{center}
-All messages after the handshake share the sending direction's sequence counter, so a nonce is
-never reused across message types.
+All messages after the handshake, data or control, take their number from the sending direction's
+single counter, so a nonce is never reused across message types; control messages fill their place
+in the reorder buffer with an empty slot. Version~1 planned \code{LINK\_ADD}, \code{KEEPALIVE},
+\code{LINK\_DOWN}, \code{REKEY} and \code{CLOSE}; none was needed: a link joins the session with its
+first valid message, probes are the keepalives, a silent link is a down link, re-keying is a new
+handshake, and a session simply stops being used.
 
-\Needspace{6cm}
-\subsection{Sequence diagram: setup and transfer}
+\Needspace{9cm}
+\subsection{Payload layouts}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.5cm,y=1cm]
+  \node[anchor=east,font=\small\bfseries] at (-0.3,-0.3) {PROBE};
+  \bfield{0}{8}{0}{sent\_us (8)}
+  \bfield{8}{4}{0}{rtt\_us (4)}
+  \bfield{12}{4}{0}{rate\_kbit (4)}
+  \bfield{16}{4}{0}{queue\_us (4)}
+  \node[anchor=west,font=\scriptsize] at (20.3,-0.3) {20 bytes};
+
+  \node[anchor=east,font=\small\bfseries] at (-0.3,-1.3) {PROBE\_ACK};
+  \bfield{0}{8}{-1}{echo\_sent\_us (8)}
+  \bfield{8}{1.4}{-1}{n}
+  \bfield{9.4}{2}{-1}{link}
+  \bfield{11.4}{4}{-1}{queue\_us (4)}
+  \node[font=\scriptsize] at (16.4,-1.3) {\ldots};
+  \node[anchor=west,font=\scriptsize] at (17.3,-1.3) {$n$ times (link, queue)};
+
+  \node[anchor=east,font=\small\bfseries] at (-0.3,-2.3) {NACK};
+  \bfield{0}{2}{-2}{count}
+  \bfield{2}{8}{-2}{seq (8)}
+  \bfield{10}{8}{-2}{seq (8)}
+  \node[font=\scriptsize] at (19,-2.3) {\ldots};
+  \node[anchor=west,font=\scriptsize] at (19.8,-2.3) {up to 64};
+\end{tikzpicture}
+
+\vspace{0.6em}
+\begin{tikzpicture}[x=0.25cm,y=1cm]
+  \node[anchor=east,font=\small\bfseries,align=right] at (-0.6,-0.3) {pairing\\code};
+  \bfield{0}{1}{0}{\tiny v}
+  \bfield{1}{4}{0}{IPv4}
+  \bfield{5}{2}{0}{\tiny port}
+  \bfield{7}{32}{0}{server public key (32 bytes)}
+  \bfield{39}{16}{0}{one-time secret (16)}
+  \bfield{55}{2}{0}{\tiny sum}
+  \node[anchor=north west,font=\scriptsize,align=left,text width=13.5cm] at (0,-0.75)
+    {57 bytes $\to$ Crockford base32 (no I, L, O, U), groups of 8 characters: \code{mlv1-06PDA0P0-S9P2FXC4-\ldots-R080} (92 characters)};
+\end{tikzpicture}
+\caption{Payloads of the control messages and content of a pairing code (sizes in bytes)}\label{fig:payloads}
+\end{figure}
+
+\Needspace{16cm}
+\subsection{Sequence diagram: pairing and connecting}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[y=0.92cm]
+  \def\A{0} \def\S{3.9} \def\C{8.4} \def\U{12.3}
+  \node[part,minimum width=2.2cm] at (\A,0) {Administrator};
+  \node[part,minimum width=2.2cm] at (\S,0) {mlv-server};
+  \node[part,minimum width=2.2cm] at (\C,0) {mlv-client};
+  \node[part,minimum width=2.2cm] at (\U,0) {User};
+  \foreach \x in {\A,\S,\C,\U} \draw[dashed,gray] (\x,-0.35) -- (\x,-12.6);
+
+  \draw[msg] (\A,-0.9) -- node[ml,above]{\code{sudo mlv-server pair}} (\S,-0.9);
+  \node[note,anchor=north west] at (\S+0.1,-1.05) {new 16-byte secret,\\valid 10 minutes};
+  \draw[rep] (\S,-2.3) -- node[ml,above]{code \code{mlv1-\ldots}} (\A,-2.3);
+  \draw[msg,dotted] (\A,-3.0) -- node[ml,above,pos=0.8]{code, by any message} (\U,-3.0);
+  \draw[msg] (\U,-3.7) -- node[ml,above]{\code{mlv-client pair <code>}} (\C,-3.7);
+  \node[note,anchor=north east] at (\C-0.1,-3.85) {check the checksum,\\make a key pair};
+  \draw[msg] (\C,-5.1) -- node[ml,above]{\code{HANDSHAKE\_INIT}: clock + secret, encrypted} (\S,-5.1);
+  \node[note,anchor=north west] at (\S+0.1,-5.25) {secret valid and unused:\\add the client key,\\delete the secret};
+  \draw[rep] (\S,-6.8) -- node[ml,above]{\code{HANDSHAKE\_RESP}: session ID} (\C,-6.8);
+  \node[note,anchor=north west] at (\C+0.1,-6.95) {save server\\address and key};
+  \draw[msg] (\U,-8.3) -- node[ml,above]{\code{mlv-client up}} (\C,-8.3);
+  \draw[msg] (\C,-9.0) -- node[ml,above]{\code{HANDSHAKE\_INIT} on link 0} (\S,-9.0);
+  \draw[rep] (\S,-9.7) -- node[ml,above]{\code{HANDSHAKE\_RESP}: new session ID} (\C,-9.7);
+  \node[note,anchor=north west] at (\C+0.1,-9.85) {TUN, routes,\\dashboard};
+  \draw[msg] (\C,-11.2) -- node[ml,above]{\code{PROBE} on every link, every 100\,ms} (\S,-11.2);
+  \draw[rep] (\S,-11.9) -- node[ml,above]{\code{PROBE\_ACK}} (\C,-11.9);
+\end{tikzpicture}
+\caption{Sequence diagram: pairing a new PC, then connecting}\label{fig:seqpair}
+\end{figure}
+
+\Needspace{15cm}
+\subsection{Sequence diagram: an aggregated transfer}
 Packet \#2 goes over 4G, which is slower, so it arrives after \#3. The server decrypts each packet
 as it arrives, holds \#3 in the reordering buffer until \#2 arrives, then forwards all three packets
 in order.
 
 \begin{figure}[h]
 \centering
-\begin{tikzpicture}[
-  part/.style={draw,thick,font=\small\bfseries,minimum width=2.6cm,minimum height=0.6cm},
-  msg/.style={-{Stealth[length=2mm]}},
-  rep/.style={-{Stealth[length=2mm]},dashed},
-  ml/.style={font=\scriptsize,fill=white,inner sep=1pt},
-  note/.style={draw,fill=mlvlight,font=\scriptsize,align=left,inner sep=3pt}]
+\begin{tikzpicture}
   \def\C{0} \def\S{7} \def\I{11.5}
   \node[part] at (\C,0) {Client};
   \node[part] at (\S,0) {Server};
   \node[part] at (\I,0) {Internet};
-  \foreach \x in {\C,\S,\I} \draw[dashed,gray] (\x,-0.3) -- (\x,-11.2);
+  \foreach \x in {\C,\S,\I} \draw[dashed,gray] (\x,-0.3) -- (\x,-10.4);
 
-  \draw[msg] (\C,-0.9) -- node[ml,above]{\code{HANDSHAKE\_INIT} (Wi-Fi)} (\S,-0.9);
-  \draw[rep] (\S,-1.7) -- node[ml,above]{\code{HANDSHAKE\_RESP}: session ID, virtual IP} (\C,-1.7);
-  \draw[msg] (\C,-2.5) -- node[ml,above]{\code{LINK\_ADD} (4G)} (\S,-2.5);
-  \node[note,anchor=north west] at (\C-0.6,-2.8) {create TUN,\\default route};
+  \draw[msg] (\C,-0.9) -- node[ml,above]{\code{PROBE} (each link): RTT, download ceiling} (\S,-0.9);
+  \draw[rep] (\S,-1.6) -- node[ml,above]{\code{PROBE\_ACK}: echo, upload queue delays} (\C,-1.6);
 
-  \draw[msg] (\C,-4.2) -- node[ml,above]{\code{DATA} \#1 (Wi-Fi)} (\S,-4.2);
-  \draw[msg] (\C,-4.8) -- node[font=\scriptsize,sloped,above,pos=0.3]{\code{DATA} \#2 (4G)} (\S,-6.6);
-  \draw[msg] (\C,-5.6) -- node[font=\scriptsize,sloped,above,pos=0.78]{\code{DATA} \#3 (Wi-Fi)} (\S,-5.9);
+  \draw[msg] (\C,-2.6) -- node[ml,above]{\code{DATA} \#1 (Wi-Fi)} (\S,-2.6);
+  \draw[msg] (\C,-3.2) -- node[font=\scriptsize,sloped,above,pos=0.3]{\code{DATA} \#2 (4G)} (\S,-5.0);
+  \draw[msg] (\C,-4.0) -- node[font=\scriptsize,sloped,above,pos=0.78]{\code{DATA} \#3 (Wi-Fi)} (\S,-4.3);
 
-  \node[note,anchor=north west] at (\S+0.1,-6.8) {decrypt each packet,\\then reorder 1, 2, 3};
-  \draw[msg] (\S,-8.0) -- node[ml,above]{IP packets (NAT)} (\I,-8.0);
-  \draw[rep] (\I,-8.8) -- node[ml,above]{responses} (\S,-8.8);
-  \draw[rep] (\S,-9.7) -- node[ml,above]{\code{DATA} spread over Wi-Fi and 4G} (\C,-9.7);
-  \node[note,anchor=north west] at (\C-0.6,-10.0) {decrypt, reorder,\\write to the TUN};
+  \node[note,anchor=north west] at (\S+0.1,-5.2) {replay check, decrypt;\\hold \#3 until \#2 arrives\\(at most 100\,ms), then 1, 2, 3};
+  \draw[msg] (\S,-7.2) -- node[ml,above]{IP packets, source = server (NAT)} (\I,-7.2);
+  \draw[rep] (\I,-7.9) -- node[ml,above]{responses} (\S,-7.9);
+  \draw[rep] (\S,-8.7) -- node[ml,above]{\code{DATA} spread over Wi-Fi and 4G by the server's scheduler} (\C,-8.7);
+  \node[note,anchor=north west] at (\C-0.6,-8.95) {replay check, decrypt,\\reorder, write to the TUN};
 \end{tikzpicture}
-\caption{Sequence diagram of session setup and an aggregated transfer}
+\caption{Sequence diagram of an aggregated transfer}\label{fig:seqdata}
 \end{figure}
 
-\subsection{Scheduler and reordering algorithms}
-\begin{minipage}[t]{0.48\linewidth}
-\textbf{Scheduler (sending)}
-\begin{enumerate}
-  \item Read an IP packet from the TUN.
-  \item For each active link $l$, estimate\\ $t_l = \mathrm{RTT}_l/2 + q_l/\mathrm{rate}_l$,\\
-        where $q_l$ is the estimated number of bytes queued on $l$.
-  \item Pick the link with the smallest $t_l$.
-  \item Assign the next sequence number, encrypt, send.
-  \item Add the packet size to $q_l$. Between packets, $q_l$ drains at the link's measured rate:
-        $q_l \leftarrow \max(0,\ q_l - \mathrm{rate}_l\cdot\Delta t)$. Each \code{PROBE\_ACK}
-        updates $\mathrm{RTT}_l$ and $\mathrm{rate}_l$.
-\end{enumerate}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.48\linewidth}
-\textbf{Reordering (receiving)}
-\begin{enumerate}
-  \item Decrypt; drop the packet if authentication fails or the anti-replay window has already seen
-        it (this also drops redundant copies).
-  \item If $n$ = expected: deliver it, then deliver the following packets already in the buffer.
-  \item If $n$ > expected: buffer it and start a 50\,ms timer.
-  \item Timer expires: skip the gap (lost packet; TCP will retransmit) and deliver the rest.
-\end{enumerate}
-\end{minipage}
+\Needspace{13cm}
+\subsection{Sequence diagram: recovering a lost packet}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+  \def\C{0} \def\S{8.5}
+  \node[part] at (\C,0) {Client};
+  \node[part] at (\S,0) {Server};
+  \foreach \x in {\C,\S} \draw[dashed,gray] (\x,-0.3) -- (\x,-8.6);
+
+  \draw[rep] (\S,-0.9) -- node[ml,above]{\code{DATA} \#10 (Wi-Fi)} (\C,-0.9);
+  \draw[rep] (\S,-1.4) -- node[font=\scriptsize,sloped,above]{\code{DATA} \#11 (4G)} (4.25,-2.1);
+  \node[font=\Large,text=mlvred] at (4.25,-2.1) {$\times$};
+  \node[font=\scriptsize,text=mlvred,anchor=north] at (4.25,-2.25) {lost};
+  \draw[rep] (\S,-2.8) -- node[ml,above]{\code{DATA} \#12 (Wi-Fi)} (\C,-2.8);
+  \node[note,anchor=north west] at (\C+0.1,-2.95) {\#12 held, \#11 missing; wait = spread of the\\links' delays + 5\,ms (10 to 60\,ms)};
+  \draw[msg] (\C,-4.3) -- node[ml,above]{\code{NACK} [11] on the fastest link} (\S,-4.3);
+  \node[note,anchor=north east] at (\S-0.1,-4.45) {history: the same encrypted bytes of \#11;\\new link ID and timestamp;\\another link than the first one (A2)};
+  \draw[rep] (\S,-6.0) -- node[ml,above]{copy of \#11 (Wi-Fi)} (\C,-6.0);
+  \node[note,anchor=north west] at (\C+0.1,-6.15) {deliver \#11, \#12 in order; a late original\\is dropped by the replay window};
+  \node[note,anchor=north east,fill=white] at (\S-0.1,-7.3) {no copy after min.\ RTT + 10\,ms: ask again\\(3 times at most); still missing after\\100\,ms: skip it (TCP re-sends)};
+\end{tikzpicture}
+\caption{Sequence diagram of loss recovery with \code{NACK}}\label{fig:seqnack}
+\end{figure}
+
+\Needspace{18cm}
+\subsection{Receiving a message}
+The order of the checks is a design rule: the replay window is checked first (cheap), then the
+message is authenticated, and only an authentic message is marked as seen; otherwise a forged
+message could block the real one with the same number.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[y=1.0cm]
+  \node[start] (s) at (0,0) {};
+  \node[act,text width=3.6cm] (a1) at (0,-0.9) {message arrives on link $l$};
+  \node[decision] (d1) at (0,-2.2) {valid\\header?};
+  \node[decision] (d2) at (0,-3.75) {handshake\\answer?};
+  \node[decision] (d3) at (0,-5.3) {number seen\\already?};
+  \node[act,text width=3.6cm] (a2) at (0,-6.7) {decrypt and authenticate\\(ChaCha20-Poly1305)};
+  \node[decision] (d4) at (0,-8.1) {authentic?};
+  \node[act,text width=3.6cm] (a3) at (0,-9.5) {mark the number as seen; link $l$ heard\\(server: learn $l$'s address)};
+  \node[decision] (d5) at (0,-10.9) {type?};
+  \node[act,text width=3.0cm] (b1) at (-4.2,-12.4) {\code{DATA}: reorder buffer,\\then TUN in order};
+  \node[act,text width=3.0cm] (b2) at (0,-12.4) {\code{PROBE(\_ACK)}: RTT,\\rates; empty slot};
+  \node[act,text width=3.0cm] (b3) at (4.2,-12.4) {\code{NACK}: re-send from\\the history; empty slot};
+
+  \node[act,text width=3.0cm] (x1) at (4.6,-2.2) {drop};
+  \node[act,text width=3.0cm] (x2) at (4.6,-3.75) {to the handshake task};
+  \node[act,text width=3.0cm] (x3) at (4.6,-5.3) {drop (replay or late copy)};
+  \node[act,text width=3.0cm] (x4) at (4.6,-8.1) {drop, count as rejected};
+
+  \draw[arr] (s) -- (a1);
+  \draw[arr] (a1) -- (d1);
+  \draw[arr] (d1) -- node[ml,right]{yes} (d2);
+  \draw[arr] (d2) -- node[ml,right]{no} (d3);
+  \draw[arr] (d3) -- node[ml,right]{no} (a2);
+  \draw[arr] (a2) -- (d4);
+  \draw[arr] (d4) -- node[ml,right]{yes} (a3);
+  \draw[arr] (a3) -- (d5);
+  \draw[arr] (d1) -- node[ml,above]{no} (x1);
+  \draw[arr] (d2) -- node[ml,above]{yes} (x2);
+  \draw[arr] (d3) -- node[ml,above]{yes} (x3);
+  \draw[arr] (d4) -- node[ml,above]{no} (x4);
+  \draw[arr] (d5.west) -| (b1.north);
+  \draw[arr] (d5) -- (b2);
+  \draw[arr] (d5.east) -| (b3.north);
+\end{tikzpicture}
+\caption{Activity diagram: what the client and the server do with each received message}\label{fig:receive}
+\end{figure}
 
 % ================================================================ 8
-\section{Constraints, risks and schedule}
-\textbf{Constraints.} Stable Rust and Cargo; administrator rights on the client (TUN and routes); a
-VPS with a public IP and open UDP, whose bandwidth caps the aggregated throughput.
+\section{Algorithms}
+\subsection{Scheduler: earliest delivery}
+For each outgoing message, the scheduler estimates when it would arrive on each link that is up and
+switched on, and picks the smallest:
+\[
+  t_l = \frac{\mathrm{RTT}_l}{2} + \frac{q_l}{\mathrm{rate}_l}
+\]
+where $q_l$ is the number of bytes still queued on link $l$ (28 bytes of IP and UDP headers are
+counted for every message). The queue drains at the link's rate between messages:
+$q_l \leftarrow \max(0,\ q_l - \mathrm{rate}_l\cdot\Delta t)$. $\mathrm{RTT}_l$ is the smallest round trip
+measured by the probes, since waiting in queues is already counted by $q_l/\mathrm{rate}_l$.
 
-\begin{center}
-\begin{tabularx}{\linewidth}{@{}L l L@{}}
-\toprule
-\thead{Risk} & \thead{Impact} & \thead{Mitigation}\\
-\midrule
-Rust learning curve & Medium & Synchronous single-link prototype first, tokio afterwards\\
-Packet disorder causing TCP throughput to drop & High & ``Earliest delivery'' scheduler and bounded buffer\\
-Latency gap between links too large & Medium & Exclude a link whose RTT exceeds 3$\times$ the best one\\
-UDP blocked or throttled by the operator & Medium & Configurable port; TCP fallback in v2\\
-Nonce reuse when a packet is sent more than once & High & Encrypt once per sequence number; per-copy fields outside the associated data; property test\\
-Clear-text leak during an outage & High & nftables kill switch set up before the TUN\\
-Routing loop through the TUN & High & Host routes to the server and bound sockets\\
-\bottomrule
-\end{tabularx}
-\end{center}
+\textbf{Entry limit.} If even the best link has more than
+$\max(30\,\text{ms},\ 2\times\mathrm{RTT}_l)$ queued, the new packet is dropped at the tunnel
+entrance (an ``entry drop''). TCP sees the drop and slows down; without the limit, loss recovery
+hid congestion, TCP never slowed down and the links overflowed. Re-sent copies and \code{NACK}s skip
+the limit.
 
-\textbf{Provisional schedule (6 weeks).} The schedule covers version~1 (Linux client); the Windows
-client is planned for version~2.
-
-\begin{center}
-\begin{tikzpicture}[x=1.15cm,y=0.52cm]
-  \def\tasks{{"Single-link prototype (TUN, UDP, NAT)","Encryption, authentication, header","Multi-link, scheduler, reordering","Failover, modes, kill switch","CLI, dashboard, accounts","Performance tests (netem, iperf3)","Documentation, report, demonstration"}}
-  \fill[mlvlight] (-7.2,0.5) rectangle (6,-0.5);
-  \node[anchor=west,font=\small] at (-7.2,0) {Task};
-  \foreach \w in {1,...,6} \node[font=\small] at (\w-0.5,0) {W\w};
-  \draw (-7.2,0.5) -- (6,0.5);
-  \draw (-7.2,-0.5) -- (6,-0.5);
-  \foreach \i/\s/\e in {0/0/1,1/1/2,2/2/4,3/4/5,4/3/5,5/4/6,6/5/6}{
-    \pgfmathsetmacro{\yy}{-1.2-\i}
-    \node[anchor=west,font=\small] at (-7.2,\yy) {\pgfmathparse{\tasks[\i]}\pgfmathresult};
-    \fill[mlvbar] (\s+0.04,\yy+0.36) rectangle (\e-0.04,\yy-0.36);
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.2cm,y=1cm]
+  \foreach \t in {0,10,...,40} {
+    \draw[gray!50] (\t,0.5) -- (\t,-2.0);
+    \node[font=\scriptsize,anchor=north] at (\t,-2.0) {\t\,ms};
   }
-  \draw (-7.2,-7.7) -- (6,-7.7);
+  \node[anchor=east,font=\small,align=right] at (-1,-0.15) {Wi-Fi\\\scriptsize RTT 30\,ms, 40\,Mbit/s, 75\,kB queued};
+  \fill[mlvaad] (0,0.15) rectangle (15,-0.45);
+  \fill[mlvbar] (15,0.15) rectangle (30,-0.45);
+  \node[font=\scriptsize] at (7.5,-0.15) {RTT/2 = 15};
+  \node[font=\scriptsize,text=white] at (22.5,-0.15) {queue 15};
+  \node[font=\scriptsize\bfseries,anchor=west] at (30.5,-0.15) {$t$ = 30\,ms \ $\leftarrow$ chosen};
+
+  \node[anchor=east,font=\small,align=right] at (-1,-1.25) {4G\\\scriptsize RTT 60\,ms, 100\,Mbit/s, 100\,kB queued};
+  \fill[mlvaad] (0,-0.95) rectangle (30,-1.55);
+  \fill[mlvbar] (30,-0.95) rectangle (38,-1.55);
+  \node[font=\scriptsize] at (15,-1.25) {RTT/2 = 30};
+  \node[font=\scriptsize,text=white] at (34,-1.25) {8};
+  \node[font=\scriptsize,anchor=west] at (38.5,-1.25) {$t$ = 38\,ms};
 \end{tikzpicture}
-\end{center}
+\caption{The scheduler picks the link that delivers soonest, not the fastest one}\label{fig:sched}
+\end{figure}
+
+\subsection{Rate adaptation}
+The rates are not trusted blindly: the ceilings come from the command line (or the default 300/100
+Mbit/s of \code{up}), and each link starts at 20\,Mbit/s (slow start). The receiver measures how long
+each link's messages waited in queues on the way (arrival time $-$ send time, minus the smallest value
+seen) and reports the average with every probe. The sender compares it with the queue it expected,
+$e = q_l/\mathrm{rate}_l$ (Figure~\ref{fig:adapt}). Downloads are adapted by the server, uploads by
+the client.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[y=1.0cm]
+  \node[start] (s) at (0,1.0) {};
+  \node[act,text width=4.2cm] (a1) at (0,-0.7) {report for link $l$: measured queue $m$;\\expected $e = q_l / \mathrm{rate}_l$; behind $b = m - e$};
+  \node[decision] (d1) at (0,-2.5) {$b > 50$\,ms and\\$m$ shrinking?};
+  \node[decision] (d2) at (0,-4.1) {$b > 100$\,ms?};
+  \node[decision] (d3) at (0,-5.6) {$b > 50$\,ms?};
+  \node[decision] (d4) at (0,-7.2) {$b < 25$\,ms and\\$e \geq 5$\,ms?};
+  \node[act,text width=2.6cm] (k) at (0,-8.9) {keep the rate};
+  \node[act,text width=3.8cm] (w)  at (5.2,-2.5) {wait: the last cut is still working};
+  \node[act,text width=3.8cm] (h)  at (5.2,-4.1) {rate $\times$ 0.5};
+  \node[act,text width=3.8cm] (c)  at (5.2,-5.6) {rate $\times$ 0.85};
+  \node[act,text width=3.8cm] (i)  at (5.2,-7.2) {rate $\times$ 1.1 (never above the ceiling)};
+  \draw[arr] (s) -- (a1);
+  \draw[arr] (a1) -- (d1);
+  \draw[arr] (d1) -- node[ml,right]{no} (d2);
+  \draw[arr] (d2) -- node[ml,right]{no} (d3);
+  \draw[arr] (d3) -- node[ml,right]{no} (d4);
+  \draw[arr] (d4) -- node[ml,right]{no} (k);
+  \draw[arr] (d1) -- node[ml,above]{yes} (w);
+  \draw[arr] (d2) -- node[ml,above]{yes} (h);
+  \draw[arr] (d3) -- node[ml,above]{yes} (c);
+  \draw[arr] (d4) -- node[ml,above]{yes} (i);
+  \node[note,anchor=west,text width=4.6cm] at (-6.9,-5.6) {Why these values: real 4G uploads show 10--40\,ms of ``queue'' at any rate,
+    so smaller thresholds cut a good link to almost nothing; the rate never goes below 0.5\,Mbit/s;
+    an idle link ($e < 5$\,ms) is never raised, or it would climb back after every cut.};
+\end{tikzpicture}
+\caption{Activity diagram of the rate adaptation of one link}\label{fig:adapt}
+\end{figure}
+
+\subsection{Reordering and loss recovery}
+\begin{enumerate}
+  \item A message whose number $n$ is the expected one is delivered at once, followed by the
+        messages already held after it.
+  \item A message with $n$ greater than expected is held (4096 at most); the numbers in the gap are
+        noted as missing.
+  \item A number missing for the \code{NACK} wait (the spread of the links' current delays + 5\,ms,
+        between 10 and 60\,ms) is asked for with a \code{NACK}; it is asked again every
+        minimum RTT + 10\,ms, 3 times at most.
+  \item 100\,ms after the gap appeared, the missing number is skipped (TCP will re-send it) and the
+        held messages are delivered.
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[slot/.style={draw,minimum width=1.25cm,minimum height=0.8cm,font=\small}]
+  \def\mlvmissing{m}
+  \node[font=\small,anchor=east] at (-0.8,0) {buffer};
+  \foreach \i/\n/\s in {0/41/m,1/42/h,2/43/h,3/44/m,4/45/h} {
+    \ifx\s\mlvmissing
+      \node[slot,pattern=north east lines,pattern color=mlvgrey] (s\n) at (\i*1.35,0) {};
+      \node[font=\small,fill=white,inner sep=1pt] at (\i*1.35,0) {\n?};
+    \else
+      \node[slot,fill=mlvaad] (s\n) at (\i*1.35,0) {\n};
+    \fi
+  }
+  \draw[arr] ($(s41.north)+(0,0.4)$) node[above,font=\scriptsize]{expected} -- (s41.north);
+  \node[font=\scriptsize,anchor=west,align=left] at (6.6,0.15) {held: 42, 43, 45\\missing: 41, 44};
+
+  % timeline
+  \draw[arr] (0,-1.5) -- (11.6,-1.5) node[right,font=\scriptsize]{time};
+  \foreach \x/\l/\t in {0/0/gap appears,2.4/20/\code{NACK} 41,5.0/45/\code{NACK} 41 again,10.0/100/skip 41} {
+    \draw (\x,-1.4) -- (\x,-1.6);
+    \node[font=\scriptsize,anchor=north] at (\x,-1.6) {\l\,ms};
+    \node[font=\scriptsize,anchor=south,align=center] at (\x,-1.35) {\t};
+  }
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (0,-2.0) -- (2.4,-2.0)
+    node[midway,below=4pt,font=\scriptsize,align=center]{wait 10--60\,ms};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (2.4,-2.0) -- (5.0,-2.0)
+    node[midway,below=4pt,font=\scriptsize,align=center]{min.\ RTT + 10\,ms};
+  \node[font=\scriptsize,align=left,anchor=north west] at (5.6,-2.05) {a copy usually arrives here: 41, 42, 43\\are delivered at once};
+\end{tikzpicture}
+\caption{The reorder buffer, and the life of a missing number}\label{fig:reorder}
+\end{figure}
+
+\subsection{Failover, reconnection and re-keying}
+Probes and their answers are the keepalives. Both sides check every 250\,ms: a link with no valid
+message for 750\,ms is taken out of use, and used again as soon as messages come back. The client
+sets the \code{NOT\_HEARING} flag on the probes of a link it hears nothing on, so the server also
+stops using a link that fails in one direction only.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+  % link states
+  \node[font=\small\bfseries] at (0.3,1.6) {One link};
+  \node[start] (i1) at (0,1.0) {};
+  \node[state] (up) at (0,0) {Up\\\scriptsize(in use)};
+  \node[state] (down) at (0,-2.9) {Down\\\scriptsize(not heard)};
+  \node[state] (off) at (5.0,0) {Off\\\scriptsize(no probes)};
+  \draw[arr] (i1) -- (up);
+  \draw[arr] (up.south west) to[bend right=30] node[left,font=\scriptsize,align=right]{no valid message\\for 750\,ms} (down.north west);
+  \draw[arr] (down.north east) to[bend right=30] node[right,font=\scriptsize,align=left]{a valid message\\again} (up.south east);
+  \draw[arr] (down) to[loop below,looseness=5] node[below,font=\scriptsize,align=center]{card came back:\\socket re-opened} (down);
+  \draw[arr] ([yshift=2mm]up.east) -- node[above,font=\scriptsize,align=center]{switched off\\or cap reached} ([yshift=2mm]off.west);
+  \draw[arr] ([yshift=-2mm]off.west) -- node[below,font=\scriptsize,align=center]{switched on, or\\a new month} ([yshift=-2mm]up.east);
+\end{tikzpicture}
+
+\vspace{1.2em}
+\begin{tikzpicture}
+  % session states
+  \node[font=\small\bfseries] at (0,1.6) {The client's session};
+  \node[start] (i2) at (0,1.0) {};
+  \node[state] (hs) at (0,0) {Handshaking\\\scriptsize(1 try per second)};
+  \node[state] (con) at (0,-2.6) {Connected};
+  \node[state] (rec) at (5.2,-2.6) {Reconnecting};
+  \node[state] (rk) at (-5.2,-2.6) {Re-keying};
+  \node[stop] (err) at (5.2,0) {};
+  \node[font=\scriptsize,anchor=north] at (5.2,-0.15) {error};
+  \draw[arr] (i2) -- (hs);
+  \draw[arr] (hs) -- node[right,font=\scriptsize]{\code{HANDSHAKE\_RESP}} (con);
+  \draw[arr] (hs) -- node[above,font=\scriptsize]{5 tries, no answer} (err);
+  \draw[arr] ([yshift=2mm]con.east) -- node[above,font=\scriptsize]{all links silent 3\,s} ([yshift=2mm]rec.west);
+  \draw[arr] ([yshift=-2mm]rec.west) -- node[below,font=\scriptsize,align=center]{answer: new keys,\\numbers from 0} ([yshift=-2mm]con.east);
+  \draw[arr] ([yshift=2mm]con.west) -- node[above,font=\scriptsize]{every hour} ([yshift=2mm]rk.east);
+  \draw[arr] ([yshift=-2mm]rk.east) -- node[below,font=\scriptsize,align=center]{done; or failed: old\\keys stay, retry in 30\,s} ([yshift=-2mm]con.west);
+\end{tikzpicture}
+\caption{State diagrams of a link and of the client's session}\label{fig:states}
+\end{figure}
 
 % ================================================================ 9
-\section{Self-hosted open-source edition}
-The client and the server are published as open source: anyone can run their own aggregation server
-on a VPS or a machine at home, without depending on a central service.
+\section{Client dashboard (M9)}
+\code{mlv-client up} serves a page on \code{http://localhost:8099}. Every figure on it comes from the
+client's own counters, not from the operating system, so it works the same on Windows. The page
+lets the user switch each link on or off, limit its download and upload speed, and set a monthly data
+cap that switches it off when reached.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[db/.style={box,font=\scriptsize,text width=3.2cm}]
+  \node[db] (s1) at (0,0.9) {\code{send\_on()}: every message sent};
+  \node[db] (s2) at (0,-0.3) {\code{link\_receiver}: every valid message};
+  \node[db] (s3) at (0,-1.5) {TUN reads and writes: tunnel bytes};
+  \node[db,text width=2.2cm] (cnt) at (3.9,-0.3) {per-link counters\\(atomic, no lock)};
+  \node[key,font=\scriptsize,text width=2.2cm] (ctl) at (7.0,-0.3) {\code{controller}\\every 0.5\,s};
+  \node[db,text width=3.6cm] (o1) at (11.3,1.5) {speeds, 2-minute history};
+  \node[db,text width=3.6cm] (o2) at (11.3,0.45) {month's usage $\to$ file \code{usage}};
+  \node[db,text width=3.6cm] (o3) at (11.3,-0.6) {cap reached $\to$ link off};
+  \node[db,text width=3.6cm] (o4) at (11.3,-1.75) {scheduler: on/off, upload limit};
+  \node[db,text width=3.6cm] (o5) at (11.3,-3.0) {probes: none when off; their rate = download limit (server)};
+  \foreach \s in {s1,s2,s3} \draw[arr] (\s.east) -- (cnt.west);
+  \draw[arr] (cnt) -- (ctl);
+  \foreach \o in {o1,o2,o3,o4,o5} \draw[arr] (ctl.east) -- (\o.west);
+
+  \node[db,text width=2.6cm] (http) at (7.0,-3.4) {HTTP server\\\code{127.0.0.1:8099}};
+  \node[db,text width=3.2cm] (br) at (2.6,-3.4) {browser: the page asks \code{/api/state} every second};
+  \node[db,text width=2.6cm] (lc) at (7.0,-5.0) {file \code{links.conf}};
+  \draw[darr] (br) -- node[ml,above]{GET / POST} (http);
+  \draw[darr,dashed] (http) -- node[ml,right]{state, settings} (ctl);
+  \draw[arr] (http) -- node[ml,right]{save} (lc);
+\end{tikzpicture}
+\caption{Data flow of the dashboard}\label{fig:dashflow}
+\end{figure}
 
 \begin{center}
-\begin{tabularx}{\linewidth}{@{}l L L@{}}
+\small
+\begin{tabularx}{\linewidth}{@{}l L@{}}
 \toprule
-\thead{Aspect} & \thead{Hosted service} & \thead{Self-hosted edition}\\
+\thead{Address} & \thead{Role}\\
 \midrule
-Server operator & The project team & The user themselves\\
-Administrator actor & A separate person & Usually the same person as the User\\
-Accounts and keys & Central account database & Keys generated locally; no account in single-user mode\\
-Server address & Built into the client & Set in \code{client.toml} (address, port, public key)\\
-Updates & Pushed by the team & New binary or new Docker image\\
-Telemetry & Usage statistics possible & None, by design\\
+\code{GET /} & The page (HTML, CSS and JavaScript in one file, inside the program)\\
+\code{GET /api/state} & Live data as JSON: server, session, each link's status, RTT, limits, cap, data used; the last 2 minutes of speeds\\
+\code{POST /api/set?...} & Change a link's settings: \code{card}, \code{enabled}, \code{down}, \code{up}, \code{cap\_mb} (empty or 0 = no limit); also \code{reset\_day=N}, or \code{card} with \code{reset\_usage=1}\\
 \bottomrule
 \end{tabularx}
 \end{center}
+The server listens on 127.0.0.1 only. A change is accepted only with the header \code{X-MLV: 1} and
+a \code{Host} of \code{localhost} or \code{127.0.0.1}: a script on another web site cannot add that
+header, so it cannot change the settings through the user's browser. The last link that is on
+cannot be switched off (the client needs one to reconnect). A cap can be passed by up to
+1.25\,s of the link's traffic (0.5\,s to notice, 750\,ms for the server to stop using the link).
 
-\textbf{Additional requirements}
-\begin{center}
-\begin{tabularx}{\linewidth}{@{}l L l@{}}
-\toprule
-\thead{ID} & \thead{Requirement} & \thead{Priority}\\
-\midrule
-SH-01 & Install the server with one command: \code{docker compose up}, or a single binary + systemd service & Must\\
-SH-02 & Generate the server key pair on first start & Must\\
-SH-03 & Add a client with one command (\code{mlv-server add-client <name>}) that produces a ready \code{client.toml} and a QR code & Must\\
-SH-04 & Require only one open UDP port; document port forwarding behind a home router & Must\\
-SH-05 & Safe defaults: keys only, no exposed admin page, firewall limited to the tunnel port & Must\\
-SH-06 & Several clients per server, each with its own key and revocation & Should\\
-SH-07 & IPv6 support on the server and the links & Should\\
-\bottomrule
-\end{tabularx}
-\end{center}
-
-\textbf{Impact on the use cases.} ``Deploy and monitor the server'' becomes a central use case of
-the Administrator, and ``Generate a client configuration'' (SH-03) is added; both appear in
-Figure~1. In single-user mode, one person plays both actors.
-
-\textbf{Open-source deliverables.} Public GitHub repository (README, CONTRIBUTING, SECURITY),
-continuous integration, releases as binaries and as a Docker image, self-hosting guide.
-
-\Needspace{5cm}
-\textbf{Licence (to be chosen).}
-\begin{center}
-\begin{tabularx}{\linewidth}{@{}l L L@{}}
-\toprule
-\thead{Licence} & \thead{Effect} & \thead{Suitable if\ldots}\\
-\midrule
-GPL-3.0 & Any modified version that is distributed must publish its source & All derivatives should stay free\\
-Apache-2.0 & Free reuse, including in closed products; patent clause & Maximum adoption is the goal\\
-MIT & Like Apache-2.0, shorter, no patent clause & The simplest permissive licence is wanted\\
-\bottomrule
-\end{tabularx}
-\end{center}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  tile/.style={draw=mlvgrey,rounded corners=3pt,fill=white},
+  field/.style={draw=mlvgrey,rounded corners=1pt,minimum width=1.7cm,minimum height=0.38cm,font=\tiny,text=mlvgrey}]
+  \fill[mlvlight] (0,0) rectangle (14,-8.2);
+  \node[anchor=west,font=\small\bfseries] at (0.3,-0.4) {MultiLink VPN};
+  \node[anchor=west,font=\tiny,text=mlvgrey] at (3.4,-0.4) {connected to 172.213.2.192, session 1968d37d};
+  \node[anchor=east,font=\scriptsize\bfseries] at (13.7,-0.4) {tunnel: 143 down / 7.8 up Mbit/s};
+  % two link tiles
+  \foreach \x/\name/\col/\dn/\upv/\rtt/\used in {0.3/Ethernet/mlvbar/36.2/14.9/28/648.1 MB,7.1/Ethernet 2/mlvorange/114/2.9/37/1.47 GB} {
+    \draw[tile] (\x,-0.8) rectangle (\x+6.6,-3.9);
+    \fill[\col] (\x+0.25,-1.15) rectangle (\x+0.45,-1.35);
+    \node[anchor=west,font=\small\bfseries] at (\x+0.55,-1.25) {\name};
+    \draw[fill=mlvgreen,rounded corners=4pt] (\x+5.75,-1.05) rectangle (\x+6.4,-1.45);
+    \fill[white] (\x+6.2,-1.25) circle (0.15);
+    \node[font=\tiny,text=mlvgreen,draw=mlvgreen,rounded corners=4pt,inner sep=1.5pt] at (\x+5.2,-1.25) {on};
+    \node[anchor=west,font=\large] at (\x+0.2,-1.85) {\dn};
+    \node[anchor=west,font=\large] at (\x+1.9,-1.85) {\upv};
+    \node[anchor=west,font=\large] at (\x+3.6,-1.85) {\rtt};
+    \node[anchor=west,font=\tiny,text=mlvgrey] at (\x+0.2,-2.2) {Mbit/s down};
+    \node[anchor=west,font=\tiny,text=mlvgrey] at (\x+1.9,-2.2) {Mbit/s up};
+    \node[anchor=west,font=\tiny,text=mlvgrey] at (\x+3.6,-2.2) {ms round trip};
+    \node[anchor=west,font=\tiny,text=mlvgrey] at (\x+0.2,-2.6) {\used\ used this month (no cap)};
+    \node[draw=mlvgrey,rounded corners=1pt,font=\tiny,inner sep=1.5pt] at (\x+5.6,-2.6) {Reset counter};
+    \fill[mlvlight] (\x+0.2,-2.9) rectangle (\x+6.4,-3.0);
+    \node[field] at (\x+1.15,-3.5) {none (300)};
+    \node[field] at (\x+3.3,-3.5) {none (100)};
+    \node[field] at (\x+5.45,-3.5) {none};
+    \node[font=\tiny,anchor=south] at (\x+1.15,-3.3) {Down limit};
+    \node[font=\tiny,anchor=south] at (\x+3.3,-3.3) {Up limit};
+    \node[font=\tiny,anchor=south] at (\x+5.45,-3.3) {Monthly cap, MB};
+  }
+  % charts
+  \foreach \x/\title in {0.3/Download,7.1/Upload} {
+    \draw[tile] (\x,-4.1) rectangle (\x+6.6,-7.0);
+    \node[anchor=west,font=\scriptsize\bfseries] at (\x+0.2,-4.4) {\title};
+    \node[anchor=east,font=\tiny,text=mlvgrey] at (\x+6.4,-4.4) {last 2 minutes, Mbit/s};
+    \draw[mlvlight] (\x+0.5,-6.6) -- (\x+6.4,-6.6);
+    \draw[mlvlight] (\x+0.5,-5.6) -- (\x+6.4,-5.6);
+  }
+  \draw[mlvorange,thick] (0.8,-6.6) -- (3.6,-6.6) -- (3.7,-5.7) -- (4.2,-5.4) -- (4.7,-5.6) -- (5.2,-5.3) -- (5.7,-5.5) -- (6.2,-5.4) -- (6.7,-5.5);
+  \draw[mlvbar,thick] (0.8,-6.6) -- (3.6,-6.6) -- (3.7,-6.3) -- (4.7,-6.25) -- (5.7,-6.3) -- (6.7,-6.25);
+  \draw[mlvgrey,thick,dashed] (0.8,-6.6) -- (3.6,-6.6) -- (3.7,-5.4) -- (4.2,-5.1) -- (4.7,-5.3) -- (5.2,-5.0) -- (5.7,-5.2) -- (6.2,-5.1) -- (6.7,-5.2);
+  \draw[mlvbar,thick] (7.6,-6.6) -- (10.4,-6.6) -- (10.5,-5.4) -- (11.5,-5.2) -- (12.5,-5.35) -- (13.5,-5.15);
+  \draw[mlvorange,thick] (7.6,-6.6) -- (10.4,-6.6) -- (10.5,-6.3) -- (11.5,-6.4) -- (12.5,-6.25) -- (13.5,-6.35);
+  \draw[mlvgrey,thick,dashed] (7.6,-6.6) -- (10.4,-6.6) -- (10.5,-5.9) -- (11.5,-5.85) -- (12.5,-5.9) -- (13.5,-5.8);
+  % reset day
+  \draw[tile] (0.3,-7.2) rectangle (13.7,-7.95);
+  \node[anchor=west,font=\scriptsize] at (0.5,-7.575) {Data counters start again on day};
+  \node[field,minimum width=0.8cm] at (5.3,-7.575) {1};
+  \node[anchor=west,font=\tiny,text=mlvgrey] at (5.9,-7.575) {this period started 2026-11-01};
+\end{tikzpicture}
+\caption{The dashboard during a real download on the Windows PC (redrawn from a screenshot)}\label{fig:dashpage}
+\end{figure}
 
 % ================================================================ 10
-\section{Acceptance criteria and deliverables}
-\textbf{Acceptance criteria.} The project is accepted if:
+\section{Windows client (M10)}
+The Windows client is the same program compiled for Windows: one \code{mlv-client.exe}, with the same
+\code{pair}, \code{up} and dashboard. Only the functions of the \code{platform} module differ
+(Figure~\ref{fig:platform}). The Wintun driver library is carried inside the \code{.exe} and
+written next to it when it starts, so the user needs only the one file. The \code{.exe} is built on
+Linux with MinGW (cross-compiling) and needs only libraries that come with Windows.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[pl/.style={draw,font=\scriptsize,align=left,text width=6.2cm,inner sep=5pt,fill=white}]
+  \node[box,text width=13.2cm] (common) at (0,0) {\textbf{Same on every system:} \code{main.rs} (tasks), \code{setup.rs} (pair, find links),
+    \code{links.rs}, \code{linkctl.rs}, \code{dashboard.rs}, and all of \code{mlv-proto}};
+  \node[key,text width=13.2cm,font=\scriptsize] (api) at (0,-1.5) {\code{platform} functions: \code{config\_dir}, \code{restrict\_dir}, \code{check\_admin},
+    \code{tun\_builder}, \code{bind\_to\_card}, \code{card\_index}, \code{card\_is\_up}, \code{default\_route\_cards},
+    \code{add\_tunnel\_route}, \code{remove\_tunnel\_route}};
+  \node[pl,anchor=north] (lin) at (-3.45,-2.6) {\textbf{linux.rs} \quad\code{\#[cfg(target\_os = "linux")]}\\[2pt]
+    socket bound with \code{SO\_BINDTODEVICE}\\
+    cards from \code{/sys/class/net}, routes from \code{/proc/net/route}\\
+    route \code{default dev mlv0 metric 1} (\code{ip} command)\\
+    settings \code{/etc/mlv}, mode 700\\
+    TUN driver built into the kernel};
+  \node[pl,anchor=north] (win) at (3.45,-2.6) {\textbf{windows.rs} \quad\code{\#[cfg(windows)]}\\[2pt]
+    socket with \code{IP\_UNICAST\_IF} + bound to the card's IPv4\\
+    adapters from \code{GetAdaptersAddresses} (\code{unsafe})\\
+    routes \code{0.0.0.0/1} and \code{128.0.0.0/1} (\code{netsh}, until reboot)\\
+    \code{C:\textbackslash ProgramData\textbackslash mlv}, administrators only (\code{icacls})\\
+    \code{wintun.dll} embedded; IPv6 MTU 1280, IPv4 MTU 1216};
+  \draw[arr] (common) -- node[ml,right]{calls} (api);
+  \draw[arr] (api.south -| lin.north) -- (lin.north);
+  \draw[arr] (api.south -| win.north) -- (win.north);
+\end{tikzpicture}
+\caption{The platform layer: one interface, one implementation per system, chosen when compiling}\label{fig:platform}
+\end{figure}
+
+Two Windows details were found during the real test. First, the tunnel library also set the IPv6
+MTU of the card to 1216 bytes, which Windows refuses (IPv6 needs at least 1280): the client now
+sets the IPv6 MTU to 1280. Second, Windows chooses the default connection by a priority number
+(``metric'') derived from the card's speed, and preferred the USB-tethered phone over the home
+Ethernet: when the VPN stopped, the download continued over the phone's mobile data. The user
+should give the phone's card a higher metric
+(\code{Set-NetIPInterface -InterfaceAlias "Ethernet 2" -InterfaceMetric 100}); the VPN itself
+is not affected, since it sends on each card directly.
+
+% ================================================================ 11
+\section{Tests and results}
+\subsection{Sandbox test without root rights}
+\code{scripts/sandbox-test.sh} runs the real programs and scripts inside a private ``sandbox'' (a Linux
+user namespace with its own network) that a normal user may create. It builds the test network of
+Figure~\ref{fig:sandbox} and prints PASS or FAIL for 26 checks. It is run after every change.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[ns/.style={draw,thick,rounded corners=3pt,fill=mlvlight,inner sep=6pt},
+  card/.style={draw,fill=white,font=\scriptsize,align=center,text width=2.4cm,inner sep=2pt}]
+  \node[card] (cli) at (0,0.6) {\code{mlv-client}\\TUN 10.8.0.2};
+  \node[card] (vc1) at (0,-0.5) {\code{veth-cli} 10.99.0.1};
+  \node[card] (vc2) at (0,-1.5) {\code{veth-cli2} 10.99.1.1};
+  \begin{scope}[on background layer]\node[ns,fit=(cli)(vc2)] (nsc) {};\end{scope}
+  \node[anchor=south,font=\scriptsize\bfseries] at (nsc.north) {namespace \code{mlv-client} (the PC)};
+
+  \node[card] (vs1) at (6.4,-0.5) {\code{veth-srv} 10.99.0.2};
+  \node[card] (vs2) at (6.4,-1.5) {\code{veth-srv2} 10.99.1.2};
+  \node[card] (srv) at (6.4,0.6) {\code{mlv-server}, TUN 10.8.0.1\\public 10.97.0.1 (lo)};
+  \node[card] (wan) at (6.4,-2.6) {\code{veth-wan-srv} 10.98.0.2\\NAT (nftables)};
+  \begin{scope}[on background layer]\node[ns,fit=(srv)(wan)] (nss) {};\end{scope}
+  \node[anchor=south,font=\scriptsize\bfseries] at (nss.north) {namespace \code{mlv-server} (the VPS)};
+
+  \node[card,text width=2.8cm] (web) at (11.6,-2.6) {\code{veth-wan} 10.98.0.1\\web server :8000\\(``the Internet'')};
+
+  \draw (vc1) -- node[ml,above]{cable A: 50\,Mbit/s, 5\,ms} (vs1);
+  \draw (vc2) -- node[ml,above]{cable C: 20\,Mbit/s, 20\,ms} (vs2);
+  \draw (wan) -- node[ml,above]{cable B} (web);
+  \node[draw,dashed,rounded corners=4pt,fit=(nsc)(nss)(web),inner sep=12pt,yshift=4pt] (sb) {};
+  \node[anchor=north east,font=\scriptsize] at (sb.south east) {rootless sandbox (user + network namespace)};
+\end{tikzpicture}
+\caption{Network of the sandbox test (links slowed down by netem)}\label{fig:sandbox}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}r L r L@{}}
+\toprule
+\# & \thead{Check} & \# & \thead{Check}\\
+\midrule
+1 & test network built by \code{netns.sh} and \code{nat.sh} & 14 & a card removed and re-created: link re-opened\\
+2 & ping 10.8.0.1 through the tunnel & 15 & keys renewed every 2\,s: file intact, speed $\geq$ 70\,\%\\
+3 & ping beyond the server (forwarding, NAT) & 16 & wrong rate (2$\times$): download and upload $\geq$ 70\,\%\\
+4 & 20\,MB download over both links & 17 & both links faster than the best single one\\
+5 & file identical (SHA-256) & 18 & both links $\geq$ 80\,\% of the singles added up\\
+6 & web server sees the server's address (NAT) & 19 & a client with an unknown key gets no answer\\
+7 & the server split the download over both links & 20 & a PC with no keys pairs with a code\\
+8 & a ping's contents unreadable on the cable & 21 & a used pairing code is refused\\
+9 & a recorded message sent again is dropped & 22 & \code{up}: routes everything, cleans up at the end\\
+10 & 3\,\% loss on link A: $\geq$ 40\,\% of the speed kept & 23 & dashboard page served; a foreign change refused\\
+11 & a ping survives link A dying & 24 & link C switched off: everything over A\\
+12 & link A used again when it returns & 25 & 10\,Mbit/s limit on A: about 10\,Mbit/s\\
+13 & client reconnects after a server restart & 26 & data cap on A: A off, file intact over C\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Real tests}
+The real tests used the Azure VM (Italy North) as the server, \code{speed.cloudflare.com} (50\,MB, one
+TCP connection) as the download, and two PCs: a Fedora laptop (home Wi-Fi + 4G phone over USB) and
+the Windows~11 PC (home Ethernet + the same phone).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=1cm,y=0.032cm]
+  \draw[gray!60] (0,0) -- (14.2,0);
+  \foreach \v in {50,100,150} {
+    \draw[gray!30] (0,\v) -- (14.2,\v);
+    \node[font=\scriptsize,anchor=east] at (0,\v) {\v};
+  }
+  \node[font=\scriptsize,anchor=east] at (0,0) {0};
+  \node[font=\scriptsize,rotate=90] at (-0.9,80) {Mbit/s};
+  % groups: x start, values (link 1, link 2, both), labels
+  \foreach \g/\a/\b/\c/\la/\lb/\name in {
+      0.4/39.3/17.5/51.2/A/C/{Sandbox (netem)},
+      5.2/39.7/71.8/88.6/Wi-Fi/4G/{Linux PC},
+      10.0/37.8/147.4/157.5/Ethernet/4G/{Windows PC}} {
+    \fill[mlvaad] (\g,0) rectangle (\g+1.1,\a);
+    \fill[mlvorange!70] (\g+1.25,0) rectangle (\g+2.35,\b);
+    \fill[mlvblue] (\g+2.5,0) rectangle (\g+3.6,\c);
+    \node[font=\scriptsize,anchor=south] at (\g+0.55,\a) {\a};
+    \node[font=\scriptsize,anchor=south] at (\g+1.8,\b) {\b};
+    \node[font=\scriptsize\bfseries,anchor=south] at (\g+3.05,\c) {\c};
+    \node[font=\tiny,anchor=north] at (\g+0.55,0) {\la};
+    \node[font=\tiny,anchor=north] at (\g+1.8,0) {\lb};
+    \node[font=\tiny,anchor=north] at (\g+3.05,0) {both};
+    \node[font=\small,anchor=north] at (\g+1.8,-12) {\name};
+  }
+\end{tikzpicture}
+\caption{Single-connection download speed: each link alone and both together (best runs)}\label{fig:results}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+\thead{Test} & \thead{Result}\\
+\midrule
+Linux PC, download & Wi-Fi 39.7, 4G 71.8, both \textbf{88.6}\,Mbit/s (79\,\% of the sum)\\
+Linux PC, upload & Wi-Fi 22.3, 4G 30.0, both \textbf{37.9}\,Mbit/s\\
+Linux PC, phone unplugged and plugged back in & link re-opened by itself, download at 80.3\,Mbit/s split 27/29\,MB\\
+Linux PC, setup from nothing & \code{pair}, then \code{up} found both cards itself: 85.5\,Mbit/s, websites see the VM's address\\
+Linux PC, dashboard & 4G off: 0.0\,MB over 4G; Wi-Fi limited to 10: 9.1\,Mbit/s; 4G cap: switched off when reached\\
+Windows PC, download & Ethernet 37.8, 4G 118--147, both 85--157.5\,Mbit/s (very variable 4G)\\
+Windows PC, HoYoPlay (one TCP connection) & \textbf{16.5\,MB/s}; tunnel 143\,Mbit/s = Ethernet 36 + 4G 114\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 12
+\section{Constraints, risks and schedule}
+\textbf{Constraints.} Stable Rust and Cargo; administrator rights on the client (TUN and routes); a
+VPS with a public IP and open UDP, whose bandwidth caps the aggregated throughput; development under
+WSL2, which has a single network card, so real multi-link tests need a separate PC.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}L l L@{}}
+\toprule
+\thead{Risk} & \thead{Impact} & \thead{Mitigation (as built)}\\
+\midrule
+Rust learning curve & Medium & Synchronous single-link prototype first, tokio afterwards; glossary of terms\\
+Packet disorder causing TCP throughput to drop & High & Earliest-delivery scheduler, reorder buffer, loss recovery\\
+Lossy home Wi-Fi & High & \code{NACK} and re-send of the same bytes; adaptive wait\\
+Deep 4G buffers (hundreds of ms) & High & Rate adaptation from measured queue delays; slow start\\
+Nonce reuse when a packet is sent more than once & High & Encrypt once per sequence number; per-copy fields outside the associated data\\
+Routing loop through the TUN & High & Sockets bound to their cards\\
+Fragmentation on small-MTU paths & High & Every message at most 1280 bytes\\
+Clear-text leak during an outage & High & Not mitigated yet (no kill switch)\\
+UDP blocked by the operator & Medium & Configurable port; not met in the tests\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Actual schedule.} The project started on 7 November 2026; Figure~\ref{fig:gantt} shows when
+each milestone was finished (the bar starts when the previous one ended).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.5cm,y=0.5cm]
+  \foreach \d in {7,10,...,28} {
+    \draw[gray!30] (\d,0.6) -- (\d,-12.6);
+    \node[font=\scriptsize] at (\d,1.0) {\d};
+  }
+  \node[font=\scriptsize,anchor=east] at (6.6,1.0) {day of November 2026};
+  \foreach \i/\s/\e/\t in {
+      0/7/7.4/Workspace and TUN prototype,
+      1/7.4/20/M1 plain UDP tunnel,
+      2/20/21/M2 NAT on the server,
+      3/21/26/M3 rewrite with tokio,
+      4/26/28/M4 multi-link aggregation,
+      5/28/28.25/M5 encryption,
+      6/28.25/28.5/M6 failover,
+      7/28.5/28.9/Loss recovery and rate adaptation,
+      8/28.9/29.15/M7 spec gaps,
+      9/29.15/29.35/M8 one-file setup,
+      10/29.35/29.55/M9 client dashboard,
+      11/29.55/29.8/M10 Windows client} {
+    \node[anchor=east,font=\scriptsize] at (6.6,-\i) {\t};
+    \fill[mlvbar] (\s,-\i+0.32) rectangle (\e,-\i-0.32);
+    \node[diamond,fill=mlvblue,inner sep=1.6pt] at (\e,-\i) {};
+  }
+\end{tikzpicture}
+\caption{Actual schedule of the milestones}\label{fig:gantt}
+\end{figure}
+
+% ================================================================ 13
+\section{Self-hosted edition}
+Anyone can run their own aggregation server on a VPS or a machine at home, without depending on a
+central service. The setup was reduced to one file per side and a pairing code.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+\thead{Step} & \thead{Command}\\
+\midrule
+Build (developer) & \code{scripts/build-release.sh} $\to$ \code{dist/mlv-server}, \code{dist/mlv-client}, \code{dist/mlv-client.exe}\\
+Server, once & copy \code{mlv-server} to the VPS; \code{sudo ./mlv-server install}; open UDP 51820 in the firewall\\
+Each new PC & on the VPS \code{sudo mlv-server pair}; on the PC \code{sudo ./mlv-client pair <code>} (Windows: \code{.\textbackslash mlv-client.exe pair <code>} as administrator)\\
+Every use & \code{sudo ./mlv-client up} (Windows: \code{.\textbackslash mlv-client.exe up}); Ctrl+C to disconnect\\
+Remove the server & \code{sudo mlv-server uninstall}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l L l@{}}
+\toprule
+\thead{ID} & \thead{Requirement} & \thead{Status}\\
+\midrule
+SH-01 & Install the server with one command (single binary + systemd service) & \done\\
+SH-02 & Generate the server key pair on first start & \done\\
+SH-03 & Add a client with one command, without copying keys by hand (pairing code) & \done\\
+SH-04 & Require only one open UDP port & \done\\
+SH-05 & Safe defaults: keys only, no exposed admin page, dashboard on 127.0.0.1 only & \done\\
+SH-06 & Several clients connected at the same time & \notdone\\
+SH-07 & IPv6 support on the server and the links & \notdone\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 14
+\section{Acceptance criteria, limits and deliverables}
+\textbf{Acceptance criteria.}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}L l@{}}
+\toprule
+\thead{Criterion} & \thead{Status}\\
+\midrule
+A single download over two links is faster than over the best single link & \done\ (all three setups)\\
+A single download reaches at least 80\,\% of the sum of the links & \done\ sandbox, \partly\ real (79--85\,\%)\\
+Unplugging a link does not break the connection & \done\\
+A ping's contents cannot be read on the cable & \done\\
+A recorded message sent again is dropped & \done\\
+A key that is not allowed cannot connect & \done\\
+The dashboard shows speed, RTT and data used per link, refreshed every second & \done\\
+A setting changed on the dashboard changes the traffic live & \done\\
+The Windows PC downloads over two links & \done\\
+No packet leaves in clear text during an outage (kill switch) & \notdone\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Known limits and next steps.}
 \begin{itemize}
-  \item with two links of 20 and 30\,Mbit/s, a single HTTP download reaches at least 40\,Mbit/s;
-  \item a single-flow iperf3 test reaches at least 80\,\% of the sum of the links;
-  \item unplugging a link during a video call does not drop the call;
-  \item no packet leaves in clear text during an outage (checked with Wireshark);
-  \item in redundancy mode, the two copies of a packet carry byte-identical encrypted payloads;
-  \item a revoked key can no longer connect;
-  \item the dashboard shows throughput, RTT and loss per link, refreshed every second.
+  \item Through the tunnel the 4G link carried about 114\,Mbit/s, while the same phone downloads at
+        about 280\,Mbit/s directly. The route to the server is the best available, so the next work
+        is on our own rules (entry drops, false re-sends caused by 4G delay jumps, the slow rate
+        climb) and on the server's processor (one core for all packets).
+  \item The smallest RTT ever measured is kept, so a link whose path changes (a phone switching from
+        Wi-Fi to 4G) keeps a wrong RTT until the next connection.
+  \item Virtual adapters that have a gateway but never answer (e.g.\ another VPN) are picked by
+        \code{up}; they must be excluded with \code{-{}-exclude}.
+  \item One client at a time per server; no kill switch; no redundancy or backup mode.
 \end{itemize}
 
-\textbf{Deliverables.} Client and server source code with automated tests (Git repository);
-protocol specification; server deployment script; installation and user manual; performance test
-report for each mode.
+\textbf{Deliverables.} Client and server source code with unit tests and the sandbox test (Git
+repository); static programs for Linux and Windows; this specification with the protocol; the
+deployment guide (\code{docs/azure.md}); the Rust glossary (\code{docs/rust-notes.md}).
 
 % ================================================================ glossary
 \section*{Glossary}
 \addcontentsline{toc}{section}{Glossary}
 \begin{center}
+\small
 \begin{tabularx}{\linewidth}{@{}l L@{}}
 \toprule
 AEAD & Authenticated encryption with associated data: encrypts the payload and also protects selected clear-text header fields\\
+Anti-replay window & The set of recently accepted sequence numbers; a number seen before is refused\\
+Cross-compiling & Building a program for another system (here, a Windows \code{.exe} on Linux)\\
+Entry drop & A packet dropped at the tunnel entrance because every link is already full, so TCP slows down\\
 Link aggregation & Using several connections at once for the same flow\\
 Kill switch & Blocks all traffic outside the tunnel when the VPN is down\\
+Metric & The priority of a route or a card; the lowest wins\\
 MTU & Maximum size of a packet on an interface without fragmentation\\
+NACK & Negative acknowledgement: ``I did not receive these numbers, send them again''\\
 NAT & Network address translation: traffic leaves with the server's public IP\\
 Noise & Framework of key-exchange protocols used by WireGuard\\
 Nonce & Value that must be unique for each message encrypted under a given key\\
+Pairing code & One-time text that tells a new PC how to reach the server and proves it may join\\
 Reordering & Putting packets that arrived out of order back in the order they were sent\\
 RTT & Round-trip time of a packet on a link\\
+Slow start & Starting a link at a low rate and raising it while it keeps up\\
 Split tunnelling & Excluding certain applications or addresses from the tunnel\\
 TUN & Virtual network interface that hands IP packets to a program\\
+Wintun & WireGuard's small driver that creates a TUN interface on Windows\\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 % ================================================================ references
-\section*{Preliminary technical references}
-\addcontentsline{toc}{section}{Preliminary technical references}
+\section*{Technical references}
+\addcontentsline{toc}{section}{Technical references}
 \begin{itemize}
   \item J.\,A.~Donenfeld, \emph{WireGuard: Next Generation Kernel Network Tunnel}:
         \url{https://www.wireguard.com/papers/wireguard.pdf}
@@ -826,6 +1700,8 @@ TUN & Virtual network interface that hands IP packets to a program\\
   \item RFC 8439, \emph{ChaCha20 and Poly1305 for IETF Protocols}: \url{https://www.rfc-editor.org/rfc/rfc8439}
   \item RFC 7748, \emph{Elliptic Curves for Security} (X25519): \url{https://www.rfc-editor.org/rfc/rfc7748}
   \item RFC 8684, \emph{TCP Extensions for Multipath Operation} (MPTCP): \url{https://www.rfc-editor.org/rfc/rfc8684}
+  \item Wintun, \emph{Layer 3 TUN Driver for Windows}: \url{https://www.wintun.net}
+  \item D.~Crockford, \emph{Base32 Encoding}: \url{https://www.crockford.com/base32.html}
 \end{itemize}
 
 \end{document}
