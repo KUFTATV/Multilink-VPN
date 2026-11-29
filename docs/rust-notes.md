@@ -196,6 +196,22 @@ showed up first.
 | systemd service (unit file) | | Tells Linux to start a program at boot and restart it if it crashes. | M8 |
 | `std::env::current_exe()` | `readlink("/proc/self/exe")` | The path of the running program (install copies itself from there). | M8 |
 
+## M9: client dashboard
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| `AtomicU64::fetch_add(n, Ordering::Relaxed)` | `atomic_fetch_add_explicit(..., memory_order_relaxed)` | Adds to a shared counter without a lock; "Relaxed" = only the count matters, not its order with other memory. | M9 |
+| `include_str!("dashboard.html")` | `xxd -i` into a `char[]` | Puts a file's text into the program when it is compiled, so the page ships inside the binary. | M9 |
+| `tokio::net::TcpListener` | `socket` + `bind` + `listen` + `accept` | Waits for TCP connections (here: the browser asking for the page). | M9 |
+| `BTreeMap<K, V>` | a sorted map / tree | A key -> value table kept in key order (settings saved in the same order every time). | M9 |
+| `VecDeque<T>` | ring buffer | A list with cheap adding at one end and removing at the other (the 2-minute speed history). | M9 |
+| `..Default::default()` | | "All the other fields as in the default value" when building a struct. | M9 |
+| HTTP request / response | | Text lines: `GET /path HTTP/1.1`, headers `Name: value`, a blank line; the answer starts with `HTTP/1.1 200 OK`. | M9 |
+| loopback (127.0.0.1, localhost) | | An address that never leaves the computer: only programs on this PC can reach the dashboard. | M9 |
+| CSRF (cross-site request forgery) | | Another web site making your browser send a request to a local server; blocked by requiring a custom header (`X-MLV`) and checking `Host`. | M9 |
+| JSON | | Text format for data (`{"name": value, "list": [1, 2]}`) that JavaScript reads directly. | M9 |
+| `fetch()` (JavaScript) | | The page's way to ask the client for `/api/state` or send `/api/set` without reloading. | M9 |
+
 ## M7: spec gaps
 
 | Term | C equivalent | One-line explanation | First seen |

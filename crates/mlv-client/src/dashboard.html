@@ -1,0 +1,252 @@
+<!doctype html>
+<!-- MultiLink VPN client dashboard (M9). Served by mlv-client itself (dashboard.rs) at
+     http://localhost:8099; everything is in this one file, nothing comes from the Internet.
+     Every second it asks /api/state for the live numbers; changes go to /api/set. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MultiLink VPN</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1c2026; --muted: #667080; --line: #dde1e7;
+    --accent: #2f6fde; --ok: #1f9d55; --warn: #c27c0e; --bad: #c8382f;
+    --c0: #2f6fde; --c1: #d9622b; --c2: #8a4fd1; --c3: #1f9d8a; --tun: #8a919c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --card: #1d2128; --text: #e6e9ee; --muted: #9aa3b0; --line: #303641;
+      --accent: #5b92f0; --ok: #3fbf73; --warn: #e0a23a; --bad: #e5655c;
+      --c0: #5b92f0; --c1: #f08a55; --c2: #a97de6; --c3: #41c2ad; --tun: #8a919c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .total { font-variant-numeric: tabular-nums; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .name { font-weight: 600; display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .status { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; }
+  .s-on { color: var(--ok); } .s-off { color: var(--muted); }
+  .s-cap { color: var(--bad); } .s-wait { color: var(--warn); }
+  .speeds { display: flex; gap: 22px; margin: 12px 0 8px; font-variant-numeric: tabular-nums; }
+  .speeds b { font-size: 22px; font-weight: 600; }
+  .speeds span { display: block; font-size: 12px; color: var(--muted); }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 6px 0 2px; }
+  .bar div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  .bar.full div { background: var(--bad); }
+  .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  label { font-size: 12px; color: var(--muted); display: block; }
+  input[type=number] { width: 100%; margin-top: 3px; padding: 5px 6px; border-radius: 6px;
+         border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+  button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+         border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  /* On/off switch: a checkbox drawn as a sliding switch. */
+  .switch { position: relative; width: 40px; height: 22px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; border-radius: 99px; background: var(--line);
+         cursor: pointer; transition: background .2s; }
+  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+         border-radius: 50%; background: #fff; transition: transform .2s; }
+  .switch input:checked + span { background: var(--ok); }
+  .switch input:checked + span::before { transform: translateX(18px); }
+  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; }
+  canvas { width: 100%; height: 170px; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; }
+  .row input { width: 70px; }
+  #msg { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MultiLink VPN</h1>
+    <span class="muted" id="conn">connecting...</span>
+    <span class="total" id="total"></span>
+  </header>
+  <div class="grid" id="links"></div>
+  <div class="charts">
+    <div class="card"><div class="top"><b>Download</b><span class="muted">last 2 minutes, Mbit/s</span></div>
+      <canvas id="chart-rx"></canvas><div class="legend" id="legend-rx"></div></div>
+    <div class="card"><div class="top"><b>Upload</b><span class="muted">last 2 minutes, Mbit/s</span></div>
+      <canvas id="chart-tx"></canvas><div class="legend" id="legend-tx"></div></div>
+  </div>
+  <div class="row card">
+    <label for="reset-day" style="font-size:14px;color:var(--text)">Data counters start again on day</label>
+    <input type="number" id="reset-day" min="1" max="28">
+    <span class="muted" id="period"></span>
+  </div>
+  <div id="msg"></div>
+</main>
+<script>
+"use strict";
+const COLORS = ["--c0", "--c1", "--c2", "--c3"];
+const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const linkColor = (i) => color(COLORS[i % COLORS.length]);
+let built = "";   // the list of cards the link tiles were built for
+let last = null;  // the latest state from the client
+
+// Sizes: Mbit/s with one decimal, data in MB or GB.
+const speed = (m) => (m >= 100 ? m.toFixed(0) : m.toFixed(1));
+const data = (mb) => (mb >= 1000 ? (mb / 1000).toFixed(2) + " GB" : mb.toFixed(1) + " MB");
+const el = (id) => document.getElementById(id);
+
+// Sends one change to the client; it answers with the new state (or what was wrong).
+async function set(params) {
+  const query = new URLSearchParams(params).toString();
+  try {
+    // The X-MLV header proves the request comes from this page (dashboard.rs checks it).
+    const r = await fetch("/api/set?" + query, { method: "POST", headers: { "X-MLV": "1" } });
+    const text = await r.text();
+    if (!r.ok) { el("msg").textContent = text; refresh(); return; }
+    el("msg").textContent = "";
+    show(JSON.parse(text));
+  } catch (e) { el("msg").textContent = "the client is not answering"; }
+}
+
+// Builds one tile per link (once, so that typing in a field isn't disturbed by updates).
+function build(links) {
+  const box = el("links");
+  box.innerHTML = "";
+  links.forEach((l, i) => {
+    const c = document.createElement("div");
+    c.className = "card";
+    c.innerHTML = `
+      <div class="top">
+        <div class="name"><span class="swatch" style="background:${linkColor(i)}"></span><span class="card-name"></span></div>
+        <div class="top" style="gap:10px"><span class="status"></span>
+          <label class="switch" title="use this link"><input type="checkbox" class="on"><span></span></label></div>
+      </div>
+      <div class="speeds">
+        <div><b class="rx">0</b><span>Mbit/s down</span></div>
+        <div><b class="tx">0</b><span>Mbit/s up</span></div>
+        <div><b class="rtt">-</b><span>ms round trip</span></div>
+      </div>
+      <div class="top"><span class="used muted"></span><button class="reset">Reset counter</button></div>
+      <div class="bar"><div></div></div>
+      <div class="fields">
+        <label>Down limit, Mbit/s<input type="number" class="f-down" min="0" step="any"></label>
+        <label>Up limit, Mbit/s<input type="number" class="f-up" min="0" step="any"></label>
+        <label>Monthly cap, MB<input type="number" class="f-cap" min="0" step="1"></label>
+      </div>`;
+    c.querySelector(".card-name").textContent = l.card;
+    c.querySelector(".on").addEventListener("change", (e) =>
+      set({ card: l.card, enabled: e.target.checked ? "1" : "0" }));
+    c.querySelector(".reset").addEventListener("click", () => {
+      if (confirm(`Set the data used on ${l.card} back to 0?`)) set({ card: l.card, reset_usage: "1" });
+    });
+    // A field is sent when it is left or Enter is pressed; empty or 0 = no limit.
+    for (const [cls, key] of [["f-down", "down"], ["f-up", "up"], ["f-cap", "cap_mb"]]) {
+      c.querySelector("." + cls).addEventListener("change", (e) =>
+        set({ card: l.card, [key]: e.target.value }));
+    }
+    box.appendChild(c);
+  });
+}
+
+// Puts a value in a field, unless the user is typing in it right now.
+function fill(input, value) {
+  if (document.activeElement !== input) input.value = value ?? "";
+}
+
+function show(s) {
+  last = s;
+  const names = s.links.map((l) => l.card).join(",");
+  if (names !== built) { build(s.links); built = names; }
+  el("conn").textContent = s.session ? `connected to ${s.server}, session ${s.session}` : `reconnecting to ${s.server}...`;
+  const h = s.history[s.history.length - 1];
+  el("total").textContent = h ? `tunnel: ${speed(h.tun_rx)} down / ${speed(h.tun_tx)} up Mbit/s` : "";
+  fill(el("reset-day"), s.reset_day);
+  el("period").textContent = `this period started ${s.period}`;
+
+  const tiles = el("links").children;
+  s.links.forEach((l, i) => {
+    const t = tiles[i];
+    const st = t.querySelector(".status");
+    st.textContent = l.status;
+    st.className = "status " + ({ on: "s-on", off: "s-off", "cap reached": "s-cap" }[l.status] || "s-wait");
+    t.querySelector(".on").checked = l.enabled;
+    t.querySelector(".rx").textContent = h ? speed(h.rx[i]) : "0";
+    t.querySelector(".tx").textContent = h ? speed(h.tx[i]) : "0";
+    t.querySelector(".rtt").textContent = l.rtt_ms > 0 ? l.rtt_ms.toFixed(0) : "-";
+    t.querySelector(".used").textContent = l.cap_mb
+      ? `${data(l.used_mb)} of ${data(l.cap_mb)} this month`
+      : `${data(l.used_mb)} used this month (no cap)`;
+    const share = l.cap_mb ? Math.min(1, l.used_mb / l.cap_mb) : 0;
+    t.querySelector(".bar div").style.width = (share * 100).toFixed(1) + "%";
+    t.querySelector(".bar").classList.toggle("full", share >= 1);
+    const down = t.querySelector(".f-down"), up = t.querySelector(".f-up");
+    down.placeholder = `none (${l.default_down})`;
+    up.placeholder = `none (${l.default_up})`;
+    t.querySelector(".f-cap").placeholder = "none";
+    fill(down, l.down_limit);
+    fill(up, l.up_limit);
+    fill(t.querySelector(".f-cap"), l.cap_mb);
+  });
+  draw("chart-rx", "legend-rx", s, "rx", "tun_rx");
+  draw("chart-tx", "legend-tx", s, "tx", "tun_tx");
+}
+
+// A line chart: one line per link, and a dashed grey line for the whole tunnel.
+function draw(canvasId, legendId, s, key, tunKey) {
+  const cv = el(canvasId);
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, hgt = cv.clientHeight;
+  cv.width = w * dpr; cv.height = hgt * dpr;
+  const g = cv.getContext("2d");
+  g.scale(dpr, dpr);
+  const pad = { l: 34, r: 6, t: 8, b: 18 };
+  const hist = s.history;
+  let max = 1;
+  for (const p of hist) { max = Math.max(max, p[tunKey], ...p[key]); }
+  // Round the top of the scale to a tidy number (1, 2 or 5 x a power of ten).
+  const step = Math.pow(10, Math.floor(Math.log10(max)));
+  max = [1, 2, 5, 10].map((m) => m * step).find((v) => v >= max);
+  const x = (k) => pad.l + (w - pad.l - pad.r) * (hist.length > 1 ? k / (hist.length - 1) : 0);
+  const y = (v) => pad.t + (hgt - pad.t - pad.b) * (1 - v / max);
+  g.font = "11px system-ui, sans-serif";
+  g.fillStyle = color("--muted");
+  g.strokeStyle = color("--line");
+  g.lineWidth = 1;
+  for (const v of [0, max / 2, max]) {
+    g.beginPath(); g.moveTo(pad.l, y(v)); g.lineTo(w - pad.r, y(v)); g.stroke();
+    g.fillText(String(+v.toFixed(1)), 2, y(v) + 4);
+  }
+  g.fillText("2 min ago", pad.l, hgt - 4);
+  g.fillText("now", w - pad.r - 22, hgt - 4);
+  const line = (values, stroke, dashed) => {
+    g.beginPath();
+    values.forEach((v, k) => (k ? g.lineTo(x(k), y(v)) : g.moveTo(x(k), y(v))));
+    g.strokeStyle = stroke; g.lineWidth = 2; g.setLineDash(dashed ? [5, 4] : []);
+    g.stroke(); g.setLineDash([]);
+  };
+  line(hist.map((p) => p[tunKey]), color("--tun"), true);
+  s.links.forEach((l, i) => line(hist.map((p) => p[key][i]), linkColor(i), false));
+  const legend = s.links.map((l, i) => `<span><i style="background:${linkColor(i)}"></i></span>`);
+  el(legendId).innerHTML = legend.join("") + `<span><i style="background:${color("--tun")}"></i>whole tunnel</span>`;
+  el(legendId).querySelectorAll("span").forEach((sp, i) => { if (i < s.links.length) sp.append(s.links[i].card); });
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state");
+    show(await r.json());
+  } catch (e) { el("conn").textContent = "the client is not running"; }
+}
+el("reset-day").addEventListener("change", (e) => set({ reset_day: e.target.value }));
+window.addEventListener("resize", () => last && show(last));
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

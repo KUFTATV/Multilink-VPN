@@ -105,6 +105,9 @@ pub struct LinkState {
     /// Whether the link may be used. A link that is "down" is never chosen.
     /// (The server marks links down until it knows where to send; M6 uses it for failover.)
     pub up: bool,
+    /// Whether the user allows the link (dashboard, M9). Kept apart from `up`: failover switches
+    /// `up` back on as soon as the link works, but a link the user switched off must stay off.
+    pub enabled: bool,
 }
 
 pub struct Scheduler {
@@ -134,6 +137,7 @@ impl Scheduler {
             last_drain: now,
             bytes_sent: 0,
             up: true,
+            enabled: true,
         });
         (self.links.len() - 1) as u16
     }
@@ -211,6 +215,13 @@ impl Scheduler {
         }
     }
 
+    /// Switches a link on or off for the user (dashboard). See `LinkState::enabled`.
+    pub fn set_enabled(&mut self, id: u16, enabled: bool) {
+        if let Some(link) = self.links.get_mut(id as usize) {
+            link.enabled = enabled;
+        }
+    }
+
     /// Marks a link as usable (true) or not (false).
     pub fn set_up(&mut self, id: u16, up: bool) {
         if let Some(link) = self.links.get_mut(id as usize) {
@@ -263,8 +274,8 @@ impl Scheduler {
         let mut best: Option<(u16, f64)> = None;
         for (id, link) in self.links.iter_mut().enumerate() {
             link.drain(now);
-            if !link.up || Some(id as u16) == avoid {
-                continue; // never send on a link that is down (or the one to avoid)
+            if !link.up || !link.enabled || Some(id as u16) == avoid {
+                continue; // never on a link that is down, switched off, or the one to avoid
             }
             // Estimated arrival time in seconds: RTT/2 + queued/rate.
             let arrival = link.rtt.as_secs_f64() / 2.0 + link.queued / link.rate;
@@ -481,6 +492,18 @@ mod tests {
         assert_eq!(s.link(0).unwrap().rate, START_RATE);
         s.set_max_rate(0, 8.0); // a ceiling below the start rate: start at the ceiling
         assert_eq!(s.link(0).unwrap().rate, 1_000_000.0);
+    }
+
+    #[test]
+    fn a_switched_off_link_is_never_chosen_even_when_up() {
+        let t = Instant::now();
+        let mut s = two_links(t);
+        s.set_enabled(0, false);
+        for i in 0..50 {
+            assert_eq!(s.choose(1400, t + ms(i)), Some(1));
+        }
+        s.set_enabled(0, true);
+        assert_eq!(s.choose(1400, t + ms(100)), Some(0));
     }
 
     #[test]

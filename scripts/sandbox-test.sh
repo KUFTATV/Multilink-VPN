@@ -40,6 +40,12 @@
 #  21. a second client can't use the same code (it works once)
 #  22. `mlv-client up` connects with the saved settings, sends all traffic into the tunnel by
 #      itself (ping beyond the server works), and puts the routes back when stopped
+#  M9 (the client's dashboard, http://127.0.0.1:8099 in the client's network):
+#  23. the page and its live data are served; a change without the page's header is refused
+#  24. link C switched off on the dashboard: the download goes over link A only
+#  25. a 10 Mbit/s download limit on link A: the download runs at about 10 Mbit/s
+#  26. a monthly data cap on link A: once reached, A is switched off, the download finishes over
+#      C, and the settings were saved to the settings folder
 #
 # The real Internet can't be reached from the sandbox (that would need root on WSL itself),
 # so a small web server plays "the Internet" at 10.98.0.1, where WSL normally is.
@@ -537,6 +543,81 @@ if [ "$UP_OK" = yes ] && grep -q 'normal routes are back' "$WORK/client-up.log" 
   pass "'mlv-client up' connected with the saved settings, routed everything, cleaned up"
 else
   fail "'mlv-client up' (connected+pinged: $UP_OK, see $WORK/client-up.log)"
+fi
+
+# --- Step 4c: M9, the dashboard --------------------------------------------------------------
+# The dashboard only listens on 127.0.0.1 (the "loopback" card, inside the client's network).
+ip netns exec mlv-client ip link set lo up
+mkdir -p "$WORK/dash"
+# dash_get [python expression on the state `s`]: reads /api/state (prints the expression).
+dash_get() {
+  ip netns exec mlv-client curl -s --max-time 3 http://127.0.0.1:8099/api/state |
+    python3 -c "import json, sys; s = json.load(sys.stdin); print($1)" 2>/dev/null
+}
+# dash_set QUERY: one change, the way the page sends it. Prints the HTTP code.
+dash_set() {
+  ip netns exec mlv-client curl -s --max-time 3 -o /dev/null -w '%{http_code}' -X POST \
+    -H 'X-MLV: 1' "http://127.0.0.1:8099/api/set?$1"
+}
+# used MB on link N, from the dashboard.
+dash_used() { dash_get "s['links'][$1]['used_mb']"; }
+start_client dash "$LINK_A" "$LINK_C" --dashboard 8099 --settings-dir "$WORK/dash" ||
+  { fail "client start (dashboard)"; exit 1; }
+sleep 1
+
+# 23. The page, the live data, and a change from elsewhere (no X-MLV header) refused.
+PAGE_OK="$(ip netns exec mlv-client curl -s --max-time 3 http://127.0.0.1:8099/ | grep -c 'MultiLink VPN')"
+CARDS="$(dash_get "','.join(l['card'] for l in s['links'])")"
+FOREIGN="$(ip netns exec mlv-client curl -s --max-time 3 -o /dev/null -w '%{http_code}' -X POST \
+  'http://127.0.0.1:8099/api/set?card=veth-cli&enabled=0')"
+if [ "${PAGE_OK:-0}" -ge 1 ] && [ "$CARDS" = "veth-cli,veth-cli2" ] && [ "$FOREIGN" = 403 ]; then
+  pass "dashboard serves the page and live data (links $CARDS); a foreign change is refused"
+else
+  fail "dashboard (page: '$PAGE_OK', links: '$CARDS', foreign change: HTTP '$FOREIGN')"
+fi
+
+# 24. Link C off: the server stops hearing it within 750 ms, so everything goes over A.
+CODE_OFF="$(dash_set 'card=veth-cli2&enabled=0')"
+sleep 1.5
+A_BEFORE="$(dash_used 0)"
+C_BEFORE="$(dash_used 1)"
+read -r CODE_D SPEED_D <<< "$(download dash-off)"
+sleep 1 # one more controller tick
+A_GROWTH="$(awk -v a="$(dash_used 0)" -v b="$A_BEFORE" 'BEGIN { printf "%.1f", a - b }')"
+C_GROWTH="$(awk -v a="$(dash_used 1)" -v b="$C_BEFORE" 'BEGIN { printf "%.1f", a - b }')"
+if [ "$CODE_OFF" = 200 ] && [ "$CODE_D" = 200 ] &&
+  awk -v a="$A_GROWTH" -v c="$C_GROWTH" 'BEGIN { exit !(a >= 20 && c < 0.5) }'; then
+  pass "link C switched off: the download went over A ($A_GROWTH MB on A, $C_GROWTH MB on C, $SPEED_D Mbit/s)"
+else
+  fail "link C switched off (HTTP '$CODE_OFF'/'$CODE_D', A +'$A_GROWTH' MB, C +'$C_GROWTH' MB)"
+fi
+
+# 25. A 10 Mbit/s download limit on A (C still off). curl stops after 6 s and reports the
+#     speed of what it got.
+dash_set 'card=veth-cli&down=10' > /dev/null
+sleep 0.5
+LIMITED="$(ip netns exec mlv-client curl -s --max-time 6 -o /dev/null -w '%{speed_download}' \
+  http://10.98.0.1:8000/test.bin | awk '{ printf "%.1f", $1 * 8 / 1000000 }')"
+if awk -v s="$LIMITED" 'BEGIN { exit !(s >= 6 && s <= 12) }'; then
+  pass "a 10 Mbit/s download limit on link A: $LIMITED Mbit/s"
+else
+  fail "a 10 Mbit/s download limit on link A: '$LIMITED' Mbit/s (expected 6-12)"
+fi
+
+# 26. Cap on A = what it used so far + 5 MB; limit off, C back on. The download must finish
+#     (over C once A is capped), A must say "cap reached", and links.conf must hold the cap.
+CAP="$(awk -v u="$(dash_used 0)" 'BEGIN { printf "%d", u + 5 }')"
+dash_set "card=veth-cli&down=0&cap_mb=$CAP" > /dev/null
+dash_set 'card=veth-cli2&enabled=1' > /dev/null
+sleep 1.5
+read -r CODE_CAP SPEED_CAP <<< "$(download dash-cap)"
+STATUS_A="$(dash_get "s['links'][0]['status']")"
+if [ "$CODE_CAP" = 200 ] && [ "$STATUS_A" = "cap reached" ] &&
+  [ "$ORIGINAL" = "$(sha256sum < "$WORK/download-dash-cap.bin" 2>/dev/null)" ] &&
+  grep -q "link veth-cli enabled=1 down=0 up=0 cap_mb=$CAP" "$WORK/dash/links.conf"; then
+  pass "a ${CAP} MB cap on link A: A switched off when reached, file intact over C ($SPEED_CAP Mbit/s), settings saved"
+else
+  fail "data cap on link A (HTTP '$CODE_CAP', A is '$STATUS_A', see $WORK/dash/links.conf)"
 fi
 
 # --- Step 5: a client the server doesn't know ---------------------------------------------

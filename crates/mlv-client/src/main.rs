@@ -25,11 +25,14 @@
 // Usage (M8, see setup.rs):
 //   sudo mlv-client pair <code>    one time: join the server that printed the pairing code
 //   sudo mlv-client up [--link <card>=<down>[/<up>]]... [--exclude <card>]... [--config-dir <dir>]
+//                      [--dashboard-port <port>]
 //                                  connect, using every card with its own default route (or the
-//                                  --link ones), and send all traffic through the tunnel
+//                                  --link ones), and send all traffic through the tunnel; the
+//                                  dashboard (M9) is at http://localhost:8099 (port 0 = none)
 // Without pairing, for tests (e.g. the sandbox):
 //   mlv-client genkey <file>
 //   mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<down>[/<up>] ...
+//              [--dashboard <port> [--settings-dir <dir>]]
 //   e.g. mlv-client 10.97.0.1:51820 --key client.key --server-key 3f2a... veth-cli=50 veth-cli2=20
 //
 // Terms used below:
@@ -51,6 +54,8 @@
 //   - link_monitor:    every 250 ms: takes dead links out, puts recovered ones back, reconnects
 //   - print_stats:     prints what each link is doing every 2 seconds
 
+mod dashboard;
+mod linkctl;
 mod links;
 mod platform;
 mod setup;
@@ -59,7 +64,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -84,6 +89,8 @@ use platform::card_index;
 
 /// The tunnel card's name.
 const TUN_NAME: &str = "mlv0";
+/// The dashboard page's default port for `up`: http://localhost:8099.
+const DASHBOARD_PORT: u16 = 8099;
 /// How often each link sends a probe.
 const PROBE_INTERVAL: Duration = Duration::from_millis(100);
 /// How often the statistics line is printed.
@@ -175,6 +182,8 @@ struct Shared {
     resent: AtomicU64,
     /// The current wait before asking for a missing number, in ms (for the stats line).
     nack_wait_ms: AtomicU64,
+    /// The dashboard's counters and the user's link settings (dashboard.rs).
+    dash: dashboard::Dash,
 }
 
 /// What we measure about the messages arriving on one link.
@@ -209,6 +218,13 @@ const NACK_WAIT_MIN_MS: f64 = 10.0;
 const NACK_WAIT_MAX_MS: f64 = 60.0;
 
 impl Shared {
+    /// Sends `msg` on link `id` and counts it for the dashboard. Every message to the server
+    /// goes through here.
+    async fn send_on(&self, id: u16, msg: &[u8]) -> io::Result<usize> {
+        self.dash.count_tx(id, msg.len());
+        self.links[id as usize].socket().send(msg).await
+    }
+
     /// Builds our next message: takes the next sequence number, stamps the time and encrypts
     /// `payload` (once for this sequence number). None if there is no session yet.
     fn seal(&self, msg_type: MsgType, link_id: u16, flags: u8, payload: &[u8]) -> Option<Vec<u8>> {
@@ -324,6 +340,7 @@ async fn main() -> io::Result<()> {
             let mut dir = platform::config_dir();
             let mut given = Vec::new();
             let mut exclude = Vec::new();
+            let mut port = DASHBOARD_PORT;
             while let Some(arg) = args.next() {
                 let value = args.next().unwrap_or_default();
                 match arg.as_str() {
@@ -333,6 +350,10 @@ async fn main() -> io::Result<()> {
                         Err(problem) => usage(&problem),
                     },
                     "--exclude" => exclude.push(value),
+                    "--dashboard-port" => match value.parse() {
+                        Ok(p) => port = p,
+                        Err(_) => usage("--dashboard-port needs a port number (0 = no dashboard)"),
+                    },
                     _ => usage(&format!("up doesn't know '{arg}'")),
                 }
             }
@@ -341,7 +362,8 @@ async fn main() -> io::Result<()> {
             if configs.is_empty() {
                 usage("no Internet connection found (no card with a default route): use --link");
             }
-            return run(conf.server, me, conf.server_key, configs, true).await;
+            let dashboard = Some((port, Some(dir))).filter(|(port, _)| *port != 0);
+            return run(conf.server, me, conf.server_key, configs, true, dashboard).await;
         }
         _ => {} // the older form, without pairing: <server> --key ... --server-key ... links
     }
@@ -353,10 +375,17 @@ async fn main() -> io::Result<()> {
     let mut key_file = None;
     let mut server_key = None;
     let mut configs: Vec<LinkConfig> = Vec::new();
+    let mut dashboard_port = None;
+    let mut settings_dir = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--key" => key_file = args.next(),
             "--server-key" => server_key = args.next(),
+            "--dashboard" => match args.next().and_then(|p| p.parse::<u16>().ok()) {
+                Some(p) => dashboard_port = Some(p),
+                None => usage("--dashboard needs a port number"),
+            },
+            "--settings-dir" => settings_dir = args.next().map(PathBuf::from),
             _ => match parse_link(&arg) {
                 Ok(config) => configs.push(config),
                 Err(problem) => usage(&problem),
@@ -373,18 +402,22 @@ async fn main() -> io::Result<()> {
         usage("give at least one link");
     }
     let me = KeyPair::load(Path::new(&key_file))?;
-    run(server, me, server_key, configs, false).await
+    let dashboard = dashboard_port.map(|port| (port, settings_dir));
+    run(server, me, server_key, configs, false, dashboard).await
 }
 
 /// The VPN itself: creates the tunnel card, opens the links, does the handshake and runs the
 /// tasks until something stops them or the user presses Ctrl+C. With `manage_route` (`up`), it
 /// also sends all the PC's traffic into the tunnel, and puts the routes back at the end.
+/// `dashboard`: Some((port, settings folder)) serves the dashboard page on that port; the folder
+/// keeps the link settings and data usage (None: in memory only, forgotten at the end).
 async fn run(
     server: SocketAddr,
     me: KeyPair,
     server_key: [u8; KEY_LEN],
     configs: Vec<LinkConfig>,
     manage_route: bool,
+    dashboard: Option<(u16, Option<PathBuf>)>,
 ) -> io::Result<()> {
     // --- Create the pretend network card "mlv0" (same settings as before) ---
     // - address 10.8.0.2 is the PC's address inside the tunnel;
@@ -433,6 +466,7 @@ async fn run(
         asked: AtomicU64::new(0),
         resent: AtomicU64::new(0),
         nack_wait_ms: AtomicU64::new(0),
+        dash: dashboard::Dash::new(link_count, dashboard.as_ref().and_then(|(_, d)| d.clone())),
     });
 
     // --- Start the link receivers first: they also bring us the handshake answer ---
@@ -481,6 +515,12 @@ async fn run(
         to_reorder,
     ));
     tasks.spawn(print_stats(Arc::clone(&shared)));
+    // The dashboard (M9): the controller always runs (it also applies saved settings and caps);
+    // the web page only if asked for.
+    tasks.spawn(dashboard::controller(Arc::clone(&shared)));
+    if let Some((port, _)) = dashboard {
+        tasks.spawn(dashboard::serve(Arc::clone(&shared), port));
+    }
 
     // `up`: all traffic into the tunnel. The card must be "up" before a route can go through
     // it, so wait for that first (a few tens of milliseconds after it is created).
@@ -544,11 +584,12 @@ fn usage(problem: &str) -> ! {
     eprintln!("usage: sudo mlv-client pair <code>");
     eprintln!(
         "       sudo mlv-client up [--link <card>=<down>[/<up>]]... [--exclude <card>]... \
-         [--config-dir <dir>]"
+         [--config-dir <dir>] [--dashboard-port <port>]"
     );
     eprintln!("       mlv-client genkey <file>");
     eprintln!(
-        "       mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<rate Mbit/s> ..."
+        "       mlv-client <server-ip:port> --key <file> --server-key <hex> <card>=<rate Mbit/s> ... \
+         [--dashboard <port> [--settings-dir <dir>]]"
     );
     eprintln!(
         "example: mlv-client 10.97.0.1:51820 --key client.key --server-key 3f2a... veth-cli=50"
@@ -600,7 +641,7 @@ async fn handshake(
             "client: handshake on link {link_id} ({})...",
             link.config.card
         );
-        let _ = link.socket().send(&msg).await;
+        let _ = shared.send_on(link_id as u16, &msg).await;
 
         // Wait up to HANDSHAKE_TIMEOUT for the answer. time::timeout(limit, work) gives up on
         // `work` when the limit is reached and returns Err in that case.
@@ -635,6 +676,7 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
     let mut packet = [0u8; 1500];
     loop {
         let n = dev.recv(&mut packet).await?;
+        shared.dash.count_tun_tx(n);
         // Size on the wire: header + encrypted packet (same length as the packet) + tag.
         let len = HEADER_LEN + n + TAG_LEN;
 
@@ -652,7 +694,7 @@ async fn tun_to_links(dev: Arc<AsyncDevice>, shared: Arc<Shared>) -> io::Result<
             continue; // not connected right now (reconnecting): drop the packet
         };
         let link = &shared.links[link_id as usize];
-        if let Err(e) = link.socket().send(&msg).await {
+        if let Err(e) = shared.send_on(link_id, &msg).await {
             // One link failing shouldn't stop the others (link_monitor takes it out of use).
             eprintln!(
                 "client: link {link_id} ({}): send failed: {e}",
@@ -710,6 +752,8 @@ async fn link_receiver(
         let Some(payload) = shared.open(&header, &buf[HEADER_LEN..n]) else {
             continue;
         };
+        // Count it for the dashboard (only valid messages: junk sent to our port isn't ours).
+        shared.dash.count_rx(id, n);
         // A valid message proves this link works (for failover).
         shared.last_heard.lock().unwrap()[id as usize] = Instant::now();
         // Per-link statistics: count it, and see how long it waited compared to the fastest
@@ -764,7 +808,7 @@ async fn link_receiver(
             MsgType::Nack => {
                 if let Some(nack) = Nack::decode(&payload) {
                     for (link_id, msg) in shared.resends(&nack.seqs) {
-                        let _ = shared.links[link_id as usize].socket().send(&msg).await;
+                        let _ = shared.send_on(link_id, &msg).await;
                     }
                 }
                 None
@@ -787,7 +831,6 @@ async fn link_receiver(
 /// One task per link: every 100 ms, send a probe carrying our clock and what we know about
 /// the link (its RTT and rate), so the server can schedule traffic back to us.
 async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
-    let link = &shared.links[id as usize];
     // interval() ticks every PROBE_INTERVAL; the first tick happens immediately, so each
     // link is measured right at the start.
     let mut ticker = time::interval(PROBE_INTERVAL);
@@ -819,7 +862,8 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
         let probe = Probe {
             sent_us: shared.now_us(),
             rtt_us,
-            rate_kbit: (link.config.rate_mbit * 1000.0) as u32,
+            // The download ceiling: the user's limit from the dashboard, or the link's own.
+            rate_kbit: (dashboard::down_ceiling(&shared, id) * 1000.0) as u32,
             queue_us,
         };
 
@@ -827,8 +871,14 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
         let flags = if up { 0 } else { FLAG_NOT_HEARING };
         // A lost or failed probe doesn't matter: the next one comes 100 ms later.
         // (Probes keep going on a down link: their answers are how we notice it's back.)
+        // A link switched off on the dashboard (or over its data cap) sends no probes at all:
+        // the server then stops hearing from it, takes it out of use within 750 ms like a
+        // broken link, and no data is spent on it. It comes back with the first probe.
+        if !dashboard::in_use(&shared, id) {
+            continue;
+        }
         if let Some(msg) = shared.seal(MsgType::Probe, id, flags, &probe.encode()) {
-            let _ = link.socket().send(&msg).await;
+            let _ = shared.send_on(id, &msg).await;
         }
     }
 }
@@ -876,6 +926,7 @@ async fn reorder_to_tun(
 
         *shared.reorder_stats.lock().unwrap() = (reorder.skipped, reorder.late);
         for packet in ready {
+            shared.dash.count_tun_rx(packet.len());
             dev.send(&packet).await?;
         }
 
@@ -920,7 +971,7 @@ async fn reorder_to_tun(
             {
                 let n = (payload.len() - 2) / 8; // how many numbers it asks for
                 shared.asked.fetch_add(n as u64, Ordering::Relaxed);
-                let _ = shared.links[link_id as usize].socket().send(&msg).await;
+                let _ = shared.send_on(link_id, &msg).await;
             }
         }
     }
