@@ -19,6 +19,7 @@
   fit,calc,decorations.pathreplacing,patterns,backgrounds}
 \usepackage[hidelinks]{hyperref}
 \usepackage{xurl}
+\usepackage{placeins}
 
 % ---------------------------------------------------------------- style
 \definecolor{mlvblue}{HTML}{2E4A7D}
@@ -698,6 +699,67 @@ inheritance, so only composition and use appear).
 \end{tikzpicture}
 \caption{Class diagram of the main data structures}\label{fig:classes}
 \end{figure}
+
+\FloatBarrier
+\subsection{Development model}
+The project followed an \textbf{iterative and incremental} development model with \textbf{agile}
+practices. It was divided into ten milestones (M1 to M10, Section~12). Each milestone added one
+capability on top of the previous ones and ended with a working, tested program: a plain tunnel
+(M1), then the Internet through NAT (M2), two links (M4), encryption (M5), and so on. Parts were also
+reworked when tests showed it was needed: M3 rewrote M1 and M2 with tokio, the MTU went from 1400
+to 1216 bytes after the first Azure test, and the scheduler was improved several times after the
+tests on real Wi-Fi and 4G links (loss recovery, rate adaptation, entry limit, slow start).
+
+\begin{center}
+\centering
+\begin{tikzpicture}[cyc/.style={box,font=\scriptsize,text width=3.5cm,minimum height=1.1cm}]
+  \node[key,font=\scriptsize,text width=3.5cm] (plan) at (0,1.8) {\textbf{Plan}\\next milestone and\\its ``done when'' test};
+  \node[cyc] (build) at (5.0,1.8) {\textbf{Build}\\one file at a time,\\explained};
+  \node[cyc] (check) at (5.0,-0.6) {\textbf{Check}\\build, clippy, unit tests,\\Windows check, sandbox\\(fix and check again)};
+  \node[cyc] (real) at (0,-0.6) {\textbf{Real test}\\PC + Azure VM,\\Wi-Fi or Ethernet + 4G};
+  \node[cyc] (review) at (-5.0,-0.6) {\textbf{Review}\\the owner confirms,\\one commit};
+  \node[cyc] (feed) at (-5.0,1.8) {\textbf{Feedback}\\new or changed\\requirements};
+  \draw[arr] (plan) -- (build);
+  \draw[arr] (build) -- (check);
+  \draw[arr] (check) -- (real);
+  \draw[arr] (real) -- (review);
+  \draw[arr] (review) -- (feed);
+  \draw[arr] (feed) -- (plan);
+  \node[font=\scriptsize,align=center,text=mlvblue] at (0,0.6) {repeated for M1 \ldots\ M10};
+\end{tikzpicture}
+\captionof{figure}{One iteration of the development cycle, repeated for each milestone}\label{fig:cycle}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+\thead{\textbf{Agile practice}} & \thead{\textbf{How it appeared in the project}}\\
+\midrule
+Short iterations & One milestone at a time, usually 1 to 5 days each\\
+Working software each time & Every milestone ended with a program that runs and passes its test\\
+The customer steers & The product owner (the author) chose the order of the work and added
+  requirements during the project (M7 to M10, 28 November)\\
+Change is welcome & Loss recovery, rate adaptation and per-direction speed limits were not in the
+  first specification; real tests showed they were needed\\
+Definition of done & The ``Done when'' column of the milestone table, plus the quality bar (no
+  warnings, all tests pass, the Windows build checks)\\
+Continuous testing & The sandbox test is run after every change; it grew to 26 checks\\
+Review with real use & Real tests on the Linux PC or the Windows PC through Azure before each commit\\
+Small deliveries & One Git commit per milestone, only after its test passed\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Why not the other models.} A \emph{waterfall} model would have fixed all the requirements
+first and tested only at the end; here the requirements changed after real tests, and testing went
+on all the time. The \emph{V-model} also assumes fixed requirements, but one of its ideas was kept:
+every milestone had its acceptance test defined \emph{before} it was coded (the ``Done when''
+column), and the specification has acceptance criteria (Section~14). The work was also
+\emph{risk-driven}, as in the spiral model: the biggest unknowns came first (learning Rust with a
+simple synchronous prototype, then the TUN, then encryption), but without the spiral's formal risk
+reviews. The first specification planned six weeks in a fixed order; the work took about three
+weeks (7 to 29 November 2026) and its order changed several times (Figure~\ref{fig:gantt}).
 
 \subsection{File tree}
 \begin{center}
