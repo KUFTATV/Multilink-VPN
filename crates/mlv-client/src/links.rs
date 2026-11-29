@@ -1,13 +1,16 @@
 // links.rs: everything about the client's links (its Internet connections).
 //
-// Each link is given on the command line as  <card>=<rate>,  for example:
+// Each link is given on the command line as  <card>=<down>[/<up>],  for example:
 //
 //     mlv-client 10.97.0.1:51820 veth-cli=50 veth-cli2=20
+//     mlv-client ... wlp0s20f3=70/30 enp0s20f0u6=250/60
 //
 // - <card> is the network card of that connection (on a real PC, e.g. wlan0 for Wi-Fi
 //   and wwan0 for 4G; in our simulation, veth-cli and veth-cli2);
-// - <rate> is how fast that connection is, in megabits per second. The scheduler needs it
-//   to decide how much to send on each link. (For now you tell it; measuring it is for later.)
+// - <down> and <up> are the most that connection can download and upload, in megabits per
+//   second ("ceilings"; <up> is the same as <down> if left out). Home and mobile connections
+//   are often much slower up than down (here: Wi-Fi ~41 down, ~24 up). The rate adaptation
+//   finds the real speed below these ceilings; generous values are fine.
 //
 // For every link we open one UDP socket and tie it to its card. Without that, Linux would send
 // everything through whichever card its routing rules prefer, and only one link would be used.
@@ -23,30 +26,40 @@ use tokio::net::UdpSocket;
 pub struct LinkConfig {
     /// The network card's name, e.g. "veth-cli".
     pub card: String,
-    /// The link's speed in megabits per second.
+    /// The link's download ceiling in megabits per second (the server uses it).
     pub rate_mbit: f64,
+    /// The link's upload ceiling in megabits per second (our own scheduler uses it).
+    pub up_mbit: f64,
 }
 
-/// Reads one `<card>=<rate>` argument. Returns an explanation if it is malformed.
+/// Reads one `<card>=<down>[/<up>]` argument. Returns an explanation if it is malformed.
 pub fn parse_link(arg: &str) -> Result<LinkConfig, String> {
     // split_once('=') cuts "veth-cli=50" into ("veth-cli", "50"), or None if there is no '='.
-    let (card, rate) = arg.split_once('=').ok_or(format!(
-        "'{arg}': expected <card>=<rate in Mbit/s>, e.g. wlan0=50"
+    let (card, rates) = arg.split_once('=').ok_or(format!(
+        "'{arg}': expected <card>=<down Mbit/s>[/<up Mbit/s>], e.g. wlan0=50 or wlan0=70/30"
     ))?;
     if card.is_empty() {
         return Err(format!("'{arg}': the card name is missing"));
     }
-    // parse::<f64>() reads a decimal number from text; it fails on things like "fast".
-    let rate_mbit: f64 = rate
-        .parse()
-        .map_err(|_| format!("'{arg}': '{rate}' is not a number of Mbit/s"))?;
-    if rate_mbit <= 0.0 || !rate_mbit.is_finite() {
-        return Err(format!("'{arg}': the rate must be more than 0"));
-    }
+    // "70/30" -> down "70", up "30"; "50" -> down and up "50".
+    let (down, up) = rates.split_once('/').unwrap_or((rates, rates));
     Ok(LinkConfig {
         card: card.to_string(),
-        rate_mbit,
+        rate_mbit: parse_rate(arg, down)?,
+        up_mbit: parse_rate(arg, up)?,
     })
+}
+
+/// One rate in Mbit/s: a number above 0.
+fn parse_rate(arg: &str, rate: &str) -> Result<f64, String> {
+    // parse::<f64>() reads a decimal number from text; it fails on things like "fast".
+    let mbit: f64 = rate
+        .parse()
+        .map_err(|_| format!("'{arg}': '{rate}' is not a number of Mbit/s"))?;
+    if mbit <= 0.0 || !mbit.is_finite() {
+        return Err(format!("'{arg}': the rate must be more than 0"));
+    }
+    Ok(mbit)
 }
 
 /// The kernel's number for network card `card` ("interface index"), or None if there is no card
@@ -95,10 +108,19 @@ mod tests {
             parse_link("wlan0=50"),
             Ok(LinkConfig {
                 card: "wlan0".to_string(),
-                rate_mbit: 50.0
+                rate_mbit: 50.0,
+                up_mbit: 50.0
             })
         );
         assert_eq!(parse_link("veth-cli2=2.5").unwrap().rate_mbit, 2.5);
+    }
+
+    #[test]
+    fn parses_separate_download_and_upload() {
+        let link = parse_link("wlp0s20f3=70/30").unwrap();
+        assert_eq!((link.rate_mbit, link.up_mbit), (70.0, 30.0));
+        assert!(parse_link("wlan0=70/").is_err()); // upload missing
+        assert!(parse_link("wlan0=70/0").is_err()); // zero upload
     }
 
     #[test]

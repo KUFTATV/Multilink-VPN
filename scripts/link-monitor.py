@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""link-monitor.py: a live web page showing how fast data arrives on each network card.
+"""link-monitor.py: a live web page showing how fast data goes in and out of each network card.
 
 A demo tool for MultiLink VPN (not part of the VPN itself). It runs on the PC with the client,
 reads the kernel's byte counters of each card every half second, and serves a page that draws
-them live: one line per link (e.g. Wi-Fi and 4G), plus the tunnel card mlv0 (what the apps
-actually receive after the VPN has put the packets back together). It also shows the latest
-statistics line of the VPN client, if you give it the client's log file.
+them live, for downloads and for uploads: one line per link (e.g. Wi-Fi and 4G), plus the tunnel
+card mlv0 (what the apps actually receive or send, before/after the VPN's own overhead). It also
+shows the latest statistics line of the VPN client, if you give it the client's log file.
 
 Usage (no root needed):
     scripts/link-monitor.py wlp0s20f3=Wi-Fi enp0s20f0u6=4G --tunnel mlv0 --log /tmp/mlv-real.log
 Then open http://localhost:8099 (or http://<this PC's address>:8099 from another computer).
+
+Directions, from the PC's point of view:
+- download = bytes a card *received* (rx). For mlv0, rx = packets the VPN handed to the apps.
+- upload   = bytes a card *sent* (tx). For mlv0, tx = packets the apps handed to the VPN.
 
 Only the Python standard library is used.
 """
@@ -24,6 +28,7 @@ from pathlib import Path
 
 SAMPLE_EVERY = 0.5  # seconds between two readings of the counters
 HISTORY = 240  # readings kept: 2 minutes
+DIRECTIONS = {"rx": "rx_bytes", "tx": "tx_bytes"}  # download, upload
 
 
 def read_counter(card: str, name: str) -> int | None:
@@ -49,7 +54,10 @@ class Monitor:
         return [card for card, _ in self.links] + ([self.tunnel] if self.tunnel else [])
 
     def run(self) -> None:
-        previous = {card: read_counter(card, "rx_bytes") for card in self.cards()}
+        # Keys look like "rx:wlp0s20f3" (download on Wi-Fi) or "tx:mlv0" (upload into the tunnel).
+        keys = [(f"{d}:{card}", card, counter) for card in self.cards()
+                for d, counter in DIRECTIONS.items()]
+        previous = {key: read_counter(card, counter) for key, card, counter in keys}
         last = time.monotonic()
         while True:
             time.sleep(SAMPLE_EVERY)
@@ -57,15 +65,15 @@ class Monitor:
             elapsed = now - last
             last = now
             sample = {"t": time.time()}
-            for card in self.cards():
-                value = read_counter(card, "rx_bytes")
-                old = previous.get(card)
-                # Bytes received since the last reading x 8 / seconds = bits per second.
+            for key, card, counter in keys:
+                value = read_counter(card, counter)
+                old = previous.get(key)
+                # Bytes counted since the last reading x 8 / seconds = bits per second.
                 if value is not None and old is not None and value >= old:
-                    sample[card] = (value - old) * 8 / elapsed / 1e6
+                    sample[key] = (value - old) * 8 / elapsed / 1e6
                 else:
-                    sample[card] = 0.0  # card missing or just (re)created
-                previous[card] = value
+                    sample[key] = 0.0  # card missing or just (re)created
+                previous[key] = value
             with self.lock:
                 self.history.append(sample)
 
@@ -107,35 +115,49 @@ PAGE = """<!doctype html>
 body { margin:0; padding:20px 16px; background:var(--bg); color:var(--text);
        font:15px/1.5 system-ui, sans-serif; }
 h1 { font-size:20px; font-weight:600; margin:0 0 4px; }
-.sub { color:var(--muted); margin:0 0 16px; }
-.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:16px; }
+h2 { font-size:17px; font-weight:600; margin:22px 0 10px; }
+.sub { color:var(--muted); margin:0 0 8px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:12px; }
 .tile { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; }
 .tile .name { color:var(--muted); font-size:13px; display:flex; align-items:center; gap:6px; }
 .dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
 .tile .big { font-size:30px; font-weight:600; font-variant-numeric:tabular-nums; }
 .tile .small { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
-.panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:16px; }
-canvas { width:100%; height:300px; display:block; }
+.panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:12px; }
+.label { color:var(--muted); font-size:13px; }
+canvas { width:100%; height:240px; display:block; }
 .share { display:flex; height:14px; border-radius:7px; overflow:hidden; background:var(--line); margin-top:6px; }
 .client { font:12px/1.5 ui-monospace, monospace; color:var(--muted); white-space:pre-wrap; word-break:break-word; }
 </style></head>
 <body>
 <h1>Link monitor</h1>
-<p class="sub">Data arriving on each link, live (updated every 0.5 s, last 2 minutes).</p>
-<div class="tiles" id="tiles"></div>
-<div class="panel"><div class="name" style="color:var(--muted);font-size:13px">Share of the traffic per link (last 5 s)</div>
-  <div class="share" id="share"></div></div>
-<div class="panel"><canvas id="chart"></canvas></div>
-<div class="panel"><div style="color:var(--muted);font-size:13px">VPN client, latest statistics</div>
+<p class="sub">Data going through each link, live (updated every 0.5 s, last 2 minutes).</p>
+
+<h2>Download</h2>
+<div class="tiles" id="rx-tiles"></div>
+<div class="panel"><div class="label">Share of the download per link (last 5 s)</div><div class="share" id="rx-share"></div></div>
+<div class="panel"><canvas id="rx-chart"></canvas></div>
+
+<h2>Upload</h2>
+<div class="tiles" id="tx-tiles"></div>
+<div class="panel"><div class="label">Share of the upload per link (last 5 s)</div><div class="share" id="tx-share"></div></div>
+<div class="panel"><canvas id="tx-chart"></canvas></div>
+
+<div class="panel"><div class="label">VPN client, latest statistics</div>
   <div class="client" id="client">(no client log)</div></div>
 <script>
 const COLORS = ['--c0','--c1','--c2','--c3'];
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+// For each direction: the words for the tunnel tile and the "all links" tile.
+const DIRS = {
+  rx: {tunnel: 'Delivered to apps', sum: 'All links together'},
+  tx: {tunnel: 'Sent by apps', sum: 'All links together'},
+};
 let built = false;
 
-function avg(history, card, n) {
+function avg(history, key, n) {
   const last = history.slice(-n);
-  return last.length ? last.reduce((s, x) => s + (x[card] || 0), 0) / last.length : 0;
+  return last.length ? last.reduce((s, x) => s + (x[key] || 0), 0) / last.length : 0;
 }
 
 function tile(id, label, color) {
@@ -144,10 +166,12 @@ function tile(id, label, color) {
 }
 
 function build(d) {
-  let html = d.links.map((l, i) => tile(l.card, l.label, css(COLORS[i % 4]))).join('');
-  html += tile('__sum', 'All links together', css('--c2'));
-  if (d.tunnel) html += tile(d.tunnel, 'Delivered to apps (' + d.tunnel + ')', css('--tun'));
-  document.getElementById('tiles').innerHTML = html;
+  for (const dir of Object.keys(DIRS)) {
+    let html = d.links.map((l, i) => tile(dir + '-' + l.card, l.label, css(COLORS[i % 4]))).join('');
+    html += tile(dir + '-sum', DIRS[dir].sum, css('--c2'));
+    if (d.tunnel) html += tile(dir + '-tun', DIRS[dir].tunnel + ' (' + d.tunnel + ')', css('--tun'));
+    document.getElementById(dir + '-tiles').innerHTML = html;
+  }
   built = true;
 }
 
@@ -156,17 +180,17 @@ function setTile(id, mbit) {
   document.getElementById(id + '-mb').textContent = 'Mbit/s  =  ' + (mbit / 8).toFixed(2) + ' MB/s';
 }
 
-function draw(d) {
-  const canvas = document.getElementById('chart');
+function draw(d, dir) {
+  const canvas = document.getElementById(dir + '-chart');
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   canvas.width = w * dpr; canvas.height = h * dpr;
   const g = canvas.getContext('2d'); g.scale(dpr, dpr);
   const hist = d.history, n = 240, left = 40, bottom = 20, top = 8;
-  const series = d.links.map((l, i) => ({card: l.card, color: css(COLORS[i % 4]), width: 2}));
-  if (d.tunnel) series.push({card: d.tunnel, color: css('--tun'), width: 2, dash: [5, 4]});
+  const series = d.links.map((l, i) => ({key: dir + ':' + l.card, color: css(COLORS[i % 4])}));
+  if (d.tunnel) series.push({key: dir + ':' + d.tunnel, color: css('--tun'), dash: [5, 4]});
   let max = 10;
-  for (const s of hist) for (const x of series) max = Math.max(max, s[x.card] || 0);
+  for (const s of hist) for (const x of series) max = Math.max(max, s[x.key] || 0);
   max = Math.ceil(max / 10) * 10;
   const x = i => left + (w - left - 6) * (i + n - hist.length) / (n - 1);
   const y = v => top + (h - top - bottom) * (1 - v / max);
@@ -175,31 +199,34 @@ function draw(d) {
     const v = max * k / 4; g.beginPath(); g.moveTo(left, y(v)); g.lineTo(w - 6, y(v)); g.stroke();
     g.fillText(v.toFixed(0), 4, y(v) + 4);
   }
-  g.fillText('Mbit/s', 4, h - 4); g.fillText('2 min ago', left, h - 4);
-  g.fillText('now', w - 30, h - 4);
+  g.fillText('Mbit/s', 4, h - 4); g.fillText('2 min ago', left, h - 4); g.fillText('now', w - 30, h - 4);
   for (const s of series) {
-    g.strokeStyle = s.color; g.lineWidth = s.width; g.setLineDash(s.dash || []); g.beginPath();
-    hist.forEach((p, i) => { const px = x(i), py = y(p[s.card] || 0); i ? g.lineTo(px, py) : g.moveTo(px, py); });
+    g.strokeStyle = s.color; g.lineWidth = 2; g.setLineDash(s.dash || []); g.beginPath();
+    hist.forEach((p, i) => { const px = x(i), py = y(p[s.key] || 0); i ? g.lineTo(px, py) : g.moveTo(px, py); });
     g.stroke();
   }
   g.setLineDash([]);
+}
+
+function section(d, dir) {
+  let sum = 0;
+  d.links.forEach(l => { const v = avg(d.history, dir + ':' + l.card, 2); sum += v; setTile(dir + '-' + l.card, v); });
+  setTile(dir + '-sum', sum);
+  if (d.tunnel) setTile(dir + '-tun', avg(d.history, dir + ':' + d.tunnel, 2));
+  const five = d.links.map(l => avg(d.history, dir + ':' + l.card, 10));
+  const total = five.reduce((a, b) => a + b, 0) || 1;
+  document.getElementById(dir + '-share').innerHTML = d.links.map((l, i) =>
+    `<div title="${l.label}" style="width:${100 * five[i] / total}%;background:${css(COLORS[i % 4])}"></div>`).join('');
+  draw(d, dir);
 }
 
 async function tick() {
   try {
     const d = await (await fetch('/data')).json();
     if (!built) build(d);
-    let sum = 0;
-    const now = d.links.map(l => { const v = avg(d.history, l.card, 2); sum += v; return v; });
-    d.links.forEach((l, i) => setTile(l.card, now[i]));
-    setTile('__sum', sum);
-    if (d.tunnel) setTile(d.tunnel, avg(d.history, d.tunnel, 2));
-    const five = d.links.map(l => avg(d.history, l.card, 10));
-    const total = five.reduce((a, b) => a + b, 0) || 1;
-    document.getElementById('share').innerHTML = d.links.map((l, i) =>
-      `<div title="${l.label}" style="width:${100 * five[i] / total}%;background:${css(COLORS[i % 4])}"></div>`).join('');
+    section(d, 'rx');
+    section(d, 'tx');
     document.getElementById('client').textContent = d.client || '(no statistics yet)';
-    draw(d);
   } catch (e) { /* the monitor was stopped or restarted: try again next tick */ }
 }
 setInterval(tick, 500); tick();

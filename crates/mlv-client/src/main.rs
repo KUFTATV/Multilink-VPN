@@ -349,7 +349,10 @@ async fn main() -> io::Result<()> {
         let sock = open_link_socket(&config.card, server)?;
         // The scheduler numbers links 0, 1, 2... in the order we add them, which is also
         // their order in `links`, so a link ID is simply a position in that list.
-        scheduler.add_link(config.rate_mbit, now);
+        // Our scheduler sends *uploads*: it uses the link's upload ceiling, and starts low
+        // (slow start, see Scheduler::start_low). The download ceiling goes to the server.
+        let id = scheduler.add_link(config.up_mbit, now);
+        scheduler.start_low(id);
         // watch::channel gives a sender (kept in the Link) and a first receiver (not needed:
         // tasks get their own with subscribe()).
         let (sock, _) = watch::channel(Arc::new(sock));
@@ -401,8 +404,8 @@ async fn main() -> io::Result<()> {
     *shared.session.lock().unwrap() = Some(session);
     for (id, link) in shared.links.iter().enumerate() {
         println!(
-            "client: link {id} = {} ({} Mbit/s)",
-            link.config.card, link.config.rate_mbit
+            "client: link {id} = {} (up to {} Mbit/s down, {} up)",
+            link.config.card, link.config.rate_mbit, link.config.up_mbit
         );
     }
 

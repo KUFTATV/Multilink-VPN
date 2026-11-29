@@ -46,8 +46,12 @@ pub const DEFAULT_RTT: Duration = Duration::from_millis(100);
 pub const WIRE_OVERHEAD: usize = 28;
 
 /// The most data we let wait in a link (in time to send it) before dropping new packets at the
-/// tunnel's entrance (see the top of this file). It should be below the links' own buffers.
+/// tunnel's entrance (see the top of this file): QUEUE_RTTS round trips of the link, at least
+/// MAX_QUEUE. TCP needs about one round trip's worth of data in flight to keep a link full, so a
+/// fixed 30 ms held a 4G upload (RTT ~35 ms, ~70 ms through the tunnel) at half its speed; but
+/// a much longer queue overflows links with small buffers (our test cables hold ~40 ms).
 pub const MAX_QUEUE: Duration = Duration::from_millis(30);
+pub const QUEUE_RTTS: f64 = 2.0;
 
 /// Rate adaptation (see `adapt`) compares the measured queue with the queue we *think* the link
 /// has (queued / rate). If the measured one is more than QUEUE_BEHIND longer, the link carries
@@ -68,9 +72,13 @@ const DECREASE_FAST: f64 = 0.5;
 /// know): only then does "it keeps up" show that it could carry more. An idle link proves nothing,
 /// and raising its rate anyway made it climb back too high after every slow-down.
 pub const LOADED: Duration = Duration::from_millis(5);
-/// How much the rate goes down (x 0.85) or up (x 1.05) per report (one report every 100 ms).
+/// How much the rate goes down (x 0.85) or up (x 1.1) per report.
 const DECREASE: f64 = 0.85;
-const INCREASE: f64 = 1.05;
+const INCREASE: f64 = 1.1;
+/// Slow start: a link starts at this rate (bytes per second; 20 Mbit/s), or its ceiling if lower,
+/// and climbs from there while it keeps up (+10% per report). Starting right at a high ceiling
+/// flooded a real 4G link's deep buffer before the adaptation could react.
+const START_RATE: f64 = 2_500_000.0;
 /// The rate never goes below this (bytes per second; 0.5 Mbit/s), so a link always gets some
 /// traffic and can show that it got better.
 const MIN_RATE: f64 = 62_500.0;
@@ -157,14 +165,22 @@ impl Scheduler {
     }
 
     /// Sets a link's ceiling (in megabits per second). When the ceiling changes, the current
-    /// rate starts again from it; otherwise the adapted rate is kept.
+    /// rate starts again, low (slow start); otherwise the adapted rate is kept.
     pub fn set_max_rate(&mut self, id: u16, rate_mbit: f64) {
         if let Some(link) = self.links.get_mut(id as usize) {
             let max_rate = mbit_to_bytes_per_sec(rate_mbit);
             if max_rate != link.max_rate {
                 link.max_rate = max_rate;
-                link.rate = max_rate;
+                link.rate = max_rate.min(START_RATE);
             }
+        }
+    }
+
+    /// Slow start: the link's current rate starts at START_RATE (or its ceiling if lower) and
+    /// climbs from there while the link keeps up.
+    pub fn start_low(&mut self, id: u16) {
+        if let Some(link) = self.links.get_mut(id as usize) {
+            link.rate = link.max_rate.min(START_RATE);
         }
     }
 
@@ -259,7 +275,10 @@ impl Scheduler {
         }
         let (id, _) = best?;
         let link = &mut self.links[id as usize];
-        if limit && link.queued / link.rate > MAX_QUEUE.as_secs_f64() {
+        let max_queue = MAX_QUEUE
+            .as_secs_f64()
+            .max(QUEUE_RTTS * link.rtt.as_secs_f64());
+        if limit && link.queued / link.rate > max_queue {
             self.queue_drops += 1;
             return None; // every link is full: drop it here, so TCP slows down
         }
@@ -458,8 +477,10 @@ mod tests {
         s.adapt(0, ms(80), t);
         s.set_max_rate(0, 50.0); // same ceiling: the adapted rate is kept
         assert!(s.link(0).unwrap().rate < s.link(0).unwrap().max_rate);
-        s.set_max_rate(0, 40.0); // new ceiling: start again from it
-        assert_eq!(s.link(0).unwrap().rate, 5_000_000.0);
+        s.set_max_rate(0, 40.0); // new ceiling: start again, low (slow start)
+        assert_eq!(s.link(0).unwrap().rate, START_RATE);
+        s.set_max_rate(0, 8.0); // a ceiling below the start rate: start at the ceiling
+        assert_eq!(s.link(0).unwrap().rate, 1_000_000.0);
     }
 
     #[test]
