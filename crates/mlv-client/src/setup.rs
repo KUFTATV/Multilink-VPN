@@ -79,12 +79,9 @@ pub async fn pair(dir: &Path, code_text: &str) -> io::Result<()> {
     let server = SocketAddr::V4(code.server);
 
     // The settings folder, and this PC's key (made once, kept for good).
+    crate::platform::check_admin()?;
     fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
+    crate::platform::restrict_dir(dir)?;
     if !key_file(dir).exists() {
         KeyPair::generate().save(&key_file(dir))?;
     }

@@ -92,18 +92,23 @@ impl Settings {
                         settings.reset_day = day.clamp(1, 28);
                     }
                 }
-                ["link", card, rest @ ..] => {
+                ["link", rest @ ..] => {
+                    // Windows card names can have spaces ("Ethernet 2"): every word that isn't
+                    // a setting (name=value) is part of the card's name.
                     let mut link = LinkSettings::default();
+                    let mut name = Vec::new();
                     for item in rest {
                         match item.split_once('=') {
                             Some(("enabled", v)) => link.enabled = v != "0",
                             Some(("down", v)) => link.down_mbit = optional(v),
                             Some(("up", v)) => link.up_mbit = optional(v),
                             Some(("cap_mb", v)) => link.cap_mb = optional(v),
-                            _ => {}
+                            _ => name.push(*item),
                         }
                     }
-                    settings.links.insert(card.to_string(), link);
+                    if !name.is_empty() {
+                        settings.links.insert(name.join(" "), link);
+                    }
                 }
                 _ => {}
             }
@@ -140,7 +145,9 @@ impl Usage {
         let mut usage = Usage::default();
         let text = fs::read_to_string(usage_file(dir)).unwrap_or_default();
         for line in text.lines() {
-            match line.split_once(' ') {
+            // The number is the last word; everything before it is the card's name (which may
+            // have spaces on Windows).
+            match line.rsplit_once(' ') {
                 Some(("period", p)) => usage.period = p.trim().to_string(),
                 Some((card, n)) => {
                     if let Ok(n) = n.trim().parse() {
@@ -252,6 +259,7 @@ mod tests {
             reset_day: 15,
             ..Default::default()
         };
+        s.links.insert("Ethernet 2".into(), LinkSettings::default());
         s.links.insert(
             "enp0s20f0u6".into(),
             LinkSettings {
@@ -279,9 +287,11 @@ mod tests {
         assert!(u.roll("2026-11-01"));
         u.add("wlan0", 1500);
         u.add("wlan0", 500);
+        u.add("Ethernet 2", 7);
         u.save(&dir).unwrap();
         let mut back = Usage::load(&dir);
         assert_eq!(back.used("wlan0"), 2000);
+        assert_eq!(back.used("Ethernet 2"), 7);
         assert!(!back.roll("2026-11-01")); // same period: kept
         assert!(back.roll("2026-12-01")); // new period: back to 0
         assert_eq!(back.used("wlan0"), 0);

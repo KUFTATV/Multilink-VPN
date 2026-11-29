@@ -68,11 +68,11 @@ pub fn open_link_socket(card: &str, server: SocketAddr) -> io::Result<UdpSocket>
     // socket2 lets us set options that the standard library doesn't offer.
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     // The important part: tie the socket to this card (how depends on the system: see
-    // platform/). Needs root/administrator rights, like creating the TUN card.
-    crate::platform::bind_to_card(&socket, card)?;
-    // Any local address, any free port (as before).
-    let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
-    socket.bind(&any.into())?;
+    // platform/). Needs root/administrator rights, like creating the TUN card. It also says
+    // which local address to use: any one on Linux, the card's own address on Windows; the
+    // port is any free one.
+    let local = crate::platform::bind_to_card(&socket, card)?;
+    socket.bind(&local.into())?;
     socket.connect(&server.into())?;
     // tokio needs "non-blocking" sockets: ones that return immediately when no data is there,
     // instead of making the thread wait. tokio then does the waiting, without blocking.

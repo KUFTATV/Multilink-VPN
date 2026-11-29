@@ -1,20 +1,40 @@
 // linux.rs: the client's operating-system parts, for Linux. See mod.rs.
 
 use std::io;
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use socket2::Socket;
+use tun_rs::DeviceBuilder;
 
 /// Where the client keeps its settings (key, server, pairing).
 pub fn config_dir() -> PathBuf {
     PathBuf::from("/etc/mlv")
 }
 
+/// Makes the settings folder readable by root only (mode 700: it holds the PC's private key).
+pub fn restrict_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Nothing to check on Linux: without root, creating the TUN card fails with a clear error.
+pub fn check_admin() -> io::Result<()> {
+    Ok(())
+}
+
+/// Nothing to add on Linux: the TUN driver is part of the kernel.
+pub fn tun_builder(builder: DeviceBuilder) -> io::Result<DeviceBuilder> {
+    Ok(builder)
+}
+
 /// Ties a socket to one network card, so its messages always leave (and arrive) through that
-/// card: Linux's SO_BINDTODEVICE option. Needs root, like creating the TUN card.
-pub fn bind_to_card(socket: &Socket, card: &str) -> io::Result<()> {
-    socket.bind_device(Some(card.as_bytes()))
+/// card: Linux's SO_BINDTODEVICE option. Needs root, like creating the TUN card. Returns the
+/// local address to bind the socket to: any address and port, since the card is already fixed.
+pub fn bind_to_card(socket: &Socket, card: &str) -> io::Result<SocketAddr> {
+    socket.bind_device(Some(card.as_bytes()))?;
+    Ok(SocketAddr::from(([0, 0, 0, 0], 0)))
 }
 
 /// The kernel's number for network card `card` ("interface index"), or None if there is no card

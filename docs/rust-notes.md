@@ -196,6 +196,21 @@ showed up first.
 | systemd service (unit file) | | Tells Linux to start a program at boot and restart it if it crashes. | M8 |
 | `std::env::current_exe()` | `readlink("/proc/self/exe")` | The path of the running program (install copies itself from there). | M8 |
 
+## M10: Windows client
+
+| Term | C equivalent | One-line explanation | First seen |
+|------|--------------|----------------------|------------|
+| `unsafe { }` | (all of C) | Marks code whose memory rules the compiler can't check, e.g. calling a Windows function with raw pointers. | M10 |
+| `windows-sys` | `#include <windows.h>` | Rust declarations of Windows' own functions and structs. | M10 |
+| `include_bytes!` | `xxd -i` into a `uint8_t[]` | Puts a whole binary file (wintun.dll) inside the program at compile time. | M10 |
+| raw pointer `*const T` / `.cast::<U>()` | `const T *` / `(U *)p` | A plain address, as in C; reading through it needs `unsafe`. | M10 |
+| `[target.'cfg(windows)'.dependencies]` | | A Cargo dependency used only when building for Windows. | M10 |
+| cross-compiling, MinGW | `x86_64-w64-mingw32-gcc` | Building a Windows .exe on Linux with a Windows-targeting linker. | M10 |
+| wide string (UTF-16) | `wchar_t *` | Windows' text: 16-bit characters ending with 0. | M10 |
+| Wintun | | WireGuard's small Windows driver that creates a TUN card. | M10 |
+| IP_UNICAST_IF | | Windows socket option: send this socket's messages through adapter number N. | M10 |
+| ACL, `icacls`, SID | | Windows file permissions; a SID is the fixed number of a user or group. | M10 |
+
 ## M9: client dashboard
 
 | Term | C equivalent | One-line explanation | First seen |

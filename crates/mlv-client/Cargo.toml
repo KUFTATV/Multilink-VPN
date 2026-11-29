@@ -12,3 +12,13 @@ mlv-proto.workspace = true
 tokio.workspace = true
 tun-rs.workspace = true
 socket2.workspace = true
+
+# Windows only: direct access to Windows' own functions (the adapter list, socket options).
+# Pure Rust declarations, no C code; tun-rs already uses the same library.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }

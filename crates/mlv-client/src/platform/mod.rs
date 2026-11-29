@@ -4,8 +4,8 @@
 // every system and calls only these functions. Each system has its own file with the same
 // functions inside:
 // - linux.rs:   the real code (sysfs, /proc/net/route, the `ip` command, SO_BINDTODEVICE)
-// - windows.rs: placeholders for now; the Windows client (M10) fills them in (adapter list,
-//               IP_UNICAST_IF, the Windows routing functions, C:\ProgramData\mlv)
+// - windows.rs: the Windows client (M10): adapter list (GetAdaptersAddresses), IP_UNICAST_IF,
+//               routes with `netsh`, wintun.dll carried inside the .exe, C:\ProgramData\mlv
 //
 // `#[cfg(target_os = "linux")]` compiles a line only when building for Linux, and
 // `#[cfg(windows)]` only for Windows, so each build contains exactly one of the two files.

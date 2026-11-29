@@ -620,6 +620,7 @@ dependencies = [
  "socket2",
  "tokio",
  "tun-rs",
+ "windows-sys",
 ]
 
 [[package]]

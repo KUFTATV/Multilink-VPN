@@ -425,13 +425,13 @@ async fn run(
     // - MTU 1216 (TUN_MTU) is the biggest packet Linux may send into it, so that our whole
     //   message (packet + our header + tag + UDP and IP headers) fits in 1280 bytes on any link
     //   (see mlv-proto/src/lib.rs).
-    let dev = Arc::new(
-        DeviceBuilder::new()
-            .name(TUN_NAME)
-            .ipv4("10.8.0.2", 24, None)
-            .mtu(mlv_proto::TUN_MTU)
-            .build_async()?,
-    );
+    // (platform::tun_builder adds what the system needs: on Windows, where wintun.dll is.)
+    platform::check_admin()?;
+    let builder = DeviceBuilder::new()
+        .name(TUN_NAME)
+        .ipv4("10.8.0.2", 24, None)
+        .mtu(mlv_proto::TUN_MTU);
+    let dev = Arc::new(platform::tun_builder(builder)?.build_async()?);
 
     // --- Open one socket per link and register each link with the scheduler ---
     let now = Instant::now();

@@ -504,7 +504,7 @@ because the server uses the same algorithm for traffic going back to the client.
 \code{src/linkctl.rs} & The user's choices per link (on/off, download and upload speed limits, monthly data cap) and the data used this month, saved as two small text files (\code{links.conf}, \code{usage}); works out when the monthly period starts again.\\
 \code{src/dashboard.rs} & The client's dashboard: counts the bytes of every link and of the tunnel, every 0.5\,s turns them into speeds, adds them to the month's usage, switches off a link over its cap and applies the user's choices to the scheduler; serves the page on \code{http://localhost:8099} (local only).\\
 \code{src/dashboard.html} & The dashboard page (one file inside the program): a tile per link with live speeds, data used and the settings, and download/upload charts of the last 2 minutes.\\
-\code{src/platform/} & Everything that depends on the operating system (socket binding, network cards, routes, settings folder): \code{linux.rs}, and \code{windows.rs} prepared for the Windows client.\\
+\code{src/platform/} & Everything that depends on the operating system (socket binding, network cards, routes, settings folder): \code{linux.rs}, and \code{windows.rs} for the Windows client (adapter list, \code{IP\_UNICAST\_IF}, routes with \code{netsh}, the Wintun driver carried inside the \code{.exe}).\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{\code{crates/mlv-server} (runs on the VPS)}}\\
 \code{src/setup.rs} & \code{install} (system service, settings in \code{/etc/mlv}, NAT), \code{pair} (prints a one-time pairing code), \code{uninstall}.\\
