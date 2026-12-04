@@ -198,8 +198,8 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 50
 /* ---- How it works (dark, iris-opens) ---- */
 .how .wrap { display: flex; flex-direction: column; }
 
-/* Tutorial: the video fills what is left of the screen under its heading, 16:9, never cropped. */
-.tutorial .wrap { display: flex; flex-direction: column; }
+/* In action: the video fills what is left of the screen under its heading, 16:9, never cropped. */
+.in-action .wrap { display: flex; flex-direction: column; }
 .player { flex: 1; min-height: 0; margin-top: 32px; display: grid; place-items: center; }
 .player video { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; width: 100%; height: auto; display: block;
   background: #000; border-radius: var(--r-lg); object-fit: contain; }
@@ -400,7 +400,7 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
       <li><a href="#how">How it works</a></li>
       <li><a href="#protocol">Protocol</a></li>
       <li><a href="#setup">Setup</a></li>
-      <li><a href="#tutorial">Tutorial</a></li>
+      <li><a href="#in-action">In action</a></li>
       <li><a href="#results">Results</a></li>
     </ul>
     <div class="nav__end">
@@ -666,17 +666,17 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
   </div>
 </section>
 
-<!-- 8b. The video tutorial. The video lives on the public site (GitHub Pages), next to the page,
+<!-- 8b. MultiLink in action: a screen recording. The video (tutorial.mp4) lives on the public site (GitHub Pages), next to the page,
      so the copy of this page served by the client loads it from there too (it needs the Internet).
      preload="none": nothing is downloaded until the visitor presses play. -->
-<section class="tutorial ground-inverse" id="tutorial">
+<section class="in-action ground-inverse" id="in-action">
   <div class="wrap">
-    <h2>MultiLink VPN tutorial in 3 minutes</h2>
+    <h2>MultiLink in action</h2>
     <p class="lead">A screen recording of MultiLink VPN at work on the Windows PC.</p>
     <div class="player">
       <video controls preload="none" playsinline
         poster="https://kuftatv.github.io/multilink-vpn-site/tutorial.jpg"
-        aria-label="MultiLink VPN tutorial, 3 minutes">
+        aria-label="MultiLink in action, a 3-minute screen recording">
         <source src="https://kuftatv.github.io/multilink-vpn-site/tutorial.mp4" type="video/mp4">
       </video>
     </div>
