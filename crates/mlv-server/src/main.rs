@@ -624,6 +624,14 @@ async fn net_receiver(
                 if rate_mbit > 0.0 {
                     session.scheduler.set_max_rate(header.link_id, rate_mbit);
                 }
+                // The link's real speed: how fast our messages arrived there lately (before
+                // `adapt`, which uses it).
+                if probe.rx_kbit != Probe::NO_DATA {
+                    let bytes_per_sec = f64::from(probe.rx_kbit) * 1000.0 / 8.0;
+                    session
+                        .scheduler
+                        .delivery_sample(header.link_id, bytes_per_sec, now);
+                }
                 // Rate adaptation: how long our messages waited in queues on this link lately
                 // (if any arrived: NO_DATA means the client has nothing to tell).
                 if probe.queue_us != Probe::NO_DATA {
@@ -823,6 +831,8 @@ async fn print_stats(shared: Arc<Shared>) -> io::Result<()> {
             }
             // Packets dropped at the tunnel's entrance because every link was full (MAX_QUEUE).
             let _ = write!(line, "  entry drops {}", session.scheduler.queue_drops);
+            // Copies refused because the copy budget was used up (history.rs).
+            let _ = write!(line, "  copies refused {}", session.history.refused);
         }
         let _ = write!(
             line,

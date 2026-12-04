@@ -32,9 +32,19 @@
 // waiting time per link and reports it (in the probes, see control.rs), and `adapt` lowers the
 // link's rate when it is too long and raises it again (up to the ceiling) when it is short.
 //
+// Delivery rate (added after the real Windows test, where the rates swung 10 -> 83 -> 10 Mbit/s
+// every few seconds): the receiver also reports how fast the messages of each link really arrived
+// (bytes per second, see control.rs). A link can never deliver more than it can carry, so the
+// best ~300 ms of delivery in the last second is a good measure of its real speed (the idea behind
+// Google's BBR). With those reports, `adapt` no longer multiplies the rate up and down: it aims a
+// little above the delivery rate while the link keeps up (to find out if it can carry more), and a
+// little below it when the queue grows (to drain it). The swings stay within about -10% / +25% of
+// the real speed instead of 0 to 2x. Links without reports (uploads) keep the old rule.
+//
 // Like reorder.rs, this file has no network code and takes "now" as a parameter, so the logic
 // can be tested with made-up times.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// RTT assumed for a link until it has been measured.
@@ -79,6 +89,14 @@ const INCREASE: f64 = 1.1;
 /// and climbs from there while it keeps up (+10% per report). Starting right at a high ceiling
 /// flooded a real 4G link's deep buffer before the adaptation could react.
 const START_RATE: f64 = 2_500_000.0;
+/// Delivery rate: reports older than this are forgotten; the best average of SMOOTH_REPORTS
+/// reports in a row among the rest is the link's speed (see `LinkState::speed`).
+pub const BW_WINDOW: Duration = Duration::from_secs(1);
+pub const SMOOTH_REPORTS: usize = 3;
+/// With delivery reports: the rate aims at the link's speed x PROBE_GAIN while the link keeps up
+/// (trying a little more), and x DRAIN_GAIN when its queue grows (letting the queue empty).
+const PROBE_GAIN: f64 = 1.25;
+const DRAIN_GAIN: f64 = 0.9;
 /// The rate never goes below this (bytes per second; 0.5 Mbit/s), so a link always gets some
 /// traffic and can show that it got better.
 const MIN_RATE: f64 = 62_500.0;
@@ -105,6 +123,8 @@ pub struct LinkState {
     /// Whether the link may be used. A link that is "down" is never chosen.
     /// (The server marks links down until it knows where to send; M6 uses it for failover.)
     pub up: bool,
+    /// Recent delivery-rate reports (when received, bytes per second), newest last.
+    delivered: VecDeque<(Instant, f64)>,
     /// Whether the user allows the link (dashboard, M9). Kept apart from `up`: failover switches
     /// `up` back on as soon as the link works, but a link the user switched off must stay off.
     pub enabled: bool,
@@ -137,6 +157,7 @@ impl Scheduler {
             last_drain: now,
             bytes_sent: 0,
             up: true,
+            delivered: VecDeque::new(),
             enabled: true,
         });
         (self.links.len() - 1) as u16
@@ -196,6 +217,9 @@ impl Scheduler {
     /// while to empty after we slow down, and every report during that time still shows a long
     /// queue: reacting to each of them cut a 49 Mbit/s 4G upload down to the minimum rate. While
     /// the queue shrinks, the last slow-down is working, so we wait.
+    ///
+    /// When the receiver reports delivery rates (see `delivery_sample`), the rate follows the
+    /// link's measured speed instead (see the top of the file).
     pub fn adapt(&mut self, id: u16, measured: Duration, now: Instant) {
         if let Some(link) = self.links.get_mut(id as usize) {
             link.drain(now);
@@ -203,14 +227,55 @@ impl Scheduler {
             let behind = measured.as_secs_f64() - expected;
             let growing = measured >= link.last_measured;
             link.last_measured = measured;
+            let loaded = expected >= LOADED.as_secs_f64();
+            // A link only delivers what we send it: a low delivery rate may just mean we sent
+            // little. So the delivery rate never pushes the rate down on its own: it only limits
+            // how far a slow-down goes (not below DRAIN_GAIN x what the link delivers) and how
+            // far a speed-up goes (up to PROBE_GAIN x what it delivers).
+            if let Some(speed) = link.speed(now) {
+                let cut = if !growing && behind > QUEUE_BEHIND.as_secs_f64() {
+                    None // too long but draining: the last slow-down is working
+                } else if behind > QUEUE_FAR_BEHIND.as_secs_f64() {
+                    Some(DECREASE_FAST)
+                } else if behind > QUEUE_BEHIND.as_secs_f64() {
+                    Some(DECREASE)
+                } else {
+                    None
+                };
+                if let Some(factor) = cut {
+                    // the old cut, but stopping just below the link's real speed
+                    let floor = (speed * DRAIN_GAIN).max(link.rate * factor);
+                    link.rate = link.rate.min(floor).max(MIN_RATE);
+                } else if behind < QUEUE_KEEPS_UP.as_secs_f64() && loaded {
+                    // in use and keeping up: up to a little above its real speed, never down
+                    let target = (speed * PROBE_GAIN).min(link.max_rate);
+                    link.rate = link.rate.max(target);
+                }
+                return;
+            }
             if !growing && behind > QUEUE_BEHIND.as_secs_f64() {
                 // still too long, but draining: give the last slow-down time to work
             } else if behind > QUEUE_FAR_BEHIND.as_secs_f64() {
                 link.rate = (link.rate * DECREASE_FAST).max(MIN_RATE);
             } else if behind > QUEUE_BEHIND.as_secs_f64() {
                 link.rate = (link.rate * DECREASE).max(MIN_RATE);
-            } else if behind < QUEUE_KEEPS_UP.as_secs_f64() && expected >= LOADED.as_secs_f64() {
+            } else if behind < QUEUE_KEEPS_UP.as_secs_f64() && loaded {
                 link.rate = (link.rate * INCREASE).min(link.max_rate);
+            }
+        }
+    }
+
+    /// A delivery-rate report for link `id`: its messages arrived at `bytes_per_sec` (counting
+    /// IP and UDP headers) since the receiver's previous report.
+    pub fn delivery_sample(&mut self, id: u16, bytes_per_sec: f64, now: Instant) {
+        if let Some(link) = self.links.get_mut(id as usize) {
+            link.delivered.push_back((now, bytes_per_sec));
+            while link
+                .delivered
+                .front()
+                .is_some_and(|&(t, _)| now.saturating_duration_since(t) > BW_WINDOW)
+            {
+                link.delivered.pop_front();
             }
         }
     }
@@ -308,6 +373,30 @@ impl Default for Scheduler {
 }
 
 impl LinkState {
+    /// The link's measured speed, from the delivery rates reported in the last BW_WINDOW (None
+    /// if there are none): the best average of SMOOTH_REPORTS reports in a row (~300 ms).
+    /// - Not the single best report: 4G delivers in bursts (its buffer empties all at once after
+    ///   a pause), so one 100 ms report can show far more than the link sustains. Trusting it
+    ///   made the real 4G queue grow to 325 ms and HoYoPlay's download stall for seconds.
+    /// - Not the average of all: moments when TCP had backed off and the link wasn't full pull
+    ///   it down, and a clean 50 Mbit/s link was then held at ~34 in the sandbox.
+    fn speed(&self, now: Instant) -> Option<f64> {
+        let recent: Vec<f64> = self
+            .delivered
+            .iter()
+            .filter(|&&(t, _)| now.saturating_duration_since(t) <= BW_WINDOW)
+            .map(|&(_, rate)| rate)
+            .collect();
+        if recent.is_empty() {
+            return None;
+        }
+        let n = SMOOTH_REPORTS.min(recent.len());
+        recent
+            .windows(n)
+            .map(|w| w.iter().sum::<f64>() / n as f64)
+            .reduce(f64::max)
+    }
+
     /// Brings `queued` up to date: since the last update, the link has carried away
     /// rate x elapsed bytes. It can't go below zero (an empty line stays empty).
     fn drain(&mut self, now: Instant) {
@@ -328,6 +417,70 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// With delivery reports, a loaded link that keeps up aims 25% above its recent
+    /// delivery rate, and old reports are forgotten after BW_WINDOW.
+    #[test]
+    fn delivery_rate_sets_the_rate_of_a_loaded_link() {
+        let t0 = Instant::now();
+        let mut s = Scheduler::new();
+        s.add_link(300.0, t0);
+        s.start_low(0); // 20 Mbit/s
+        // Load the link: 100 kB queued (40 ms at 20 Mbit/s).
+        s.choose(100_000, t0);
+        s.delivery_sample(0, mbit_to_bytes_per_sec(30.0), t0);
+        s.delivery_sample(0, mbit_to_bytes_per_sec(40.0), t0);
+        // Measured queue = the expected one: it keeps up.
+        let expected = s.link(0).unwrap().queued / s.link(0).unwrap().rate;
+        s.adapt(0, Duration::from_secs_f64(expected), t0);
+        let rate = s.link(0).unwrap().rate;
+        assert!(
+            (rate - mbit_to_bytes_per_sec(43.75)).abs() < 1.0,
+            "rate {rate}"
+        ); // average of 30 and 40, x 1.25
+        // A small delivery rate never lowers it on a "keeps up" report (we may have sent little).
+        s.delivery_sample(0, mbit_to_bytes_per_sec(3.0), t0);
+        s.choose(100_000, t0);
+        let expected = s.link(0).unwrap().queued / s.link(0).unwrap().rate;
+        s.adapt(0, Duration::from_secs_f64(expected), t0);
+        assert!((s.link(0).unwrap().rate - rate).abs() < 1.0);
+        // 2 s later the 40 Mbit/s report is forgotten.
+        let later = t0 + Duration::from_secs(2);
+        s.delivery_sample(0, mbit_to_bytes_per_sec(10.0), later);
+        assert_eq!(
+            s.link(0).unwrap().speed(later),
+            Some(mbit_to_bytes_per_sec(10.0))
+        );
+    }
+
+    /// With delivery reports, a growing queue cuts the rate as before, but never below 0.9 x the
+    /// measured speed: the deep cuts made a real 4G link swing down to ~0.
+    #[test]
+    fn delivery_rate_limits_a_slow_down() {
+        let t0 = Instant::now();
+        let mut s = Scheduler::new();
+        s.add_link(300.0, t0);
+        s.set_max_rate(0, 300.0);
+        // Pretend we were sending at 80 Mbit/s while the link delivers 30.
+        s.links[0].rate = mbit_to_bytes_per_sec(80.0);
+        s.delivery_sample(0, mbit_to_bytes_per_sec(30.0), t0);
+        s.adapt(0, ms(150), t0); // 150 ms of queue, growing: at most halved
+        let rate = s.link(0).unwrap().rate;
+        assert!(
+            (rate - mbit_to_bytes_per_sec(40.0)).abs() < 1.0,
+            "rate {rate}"
+        ); // 80 x 0.5
+        // Still growing: halving again would give 20, but it stops at 30 x 0.9 = 27.
+        s.adapt(0, ms(160), t0);
+        let rate = s.link(0).unwrap().rate;
+        assert!(
+            (rate - mbit_to_bytes_per_sec(27.0)).abs() < 1.0,
+            "rate {rate}"
+        );
+        // An idle link is never pushed down because it delivered little.
+        s.adapt(0, ms(0), t0 + ms(100)); // keeps up, but nothing queued
+        assert!((s.link(0).unwrap().rate - rate).abs() < 1.0);
     }
 
     /// Two links like the ones in our test network:

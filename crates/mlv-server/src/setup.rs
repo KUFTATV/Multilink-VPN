@@ -157,6 +157,10 @@ pub fn install(port: u16) -> io::Result<()> {
     // 1. The program itself, where the service expects it.
     let me = std::env::current_exe()?;
     if me != Path::new(INSTALLED_BINARY) {
+        // When updating, the old program is still running as the service, and Linux refuses to
+        // overwrite a running program ("text file busy"). It does allow removing its file: the
+        // running copy keeps working, and the new file takes its place for the restart below.
+        let _ = fs::remove_file(INSTALLED_BINARY);
         fs::copy(&me, INSTALLED_BINARY)?;
         fs::set_permissions(INSTALLED_BINARY, fs::Permissions::from_mode(0o755))?;
     }

@@ -206,16 +206,29 @@ struct LinkRx {
     /// much later one link's messages arrive than another's (for the NACK wait). Same clock
     /// offset on every link, so the difference is meaningful even though the value isn't.
     delay_avg_ms: Option<f64>,
+    /// How much this link's delay jumps around ("jitter"): a smoothed average of how far each
+    /// message's delay is from `delay_avg_ms`, in ms. A 4G link can be 10 ms early one moment and
+    /// 60 ms late the next; its average alone would make us ask for messages that are only late.
+    delay_dev_ms: f64,
+    /// Bytes (with their IP and UDP headers) received on this link since the last probe, and
+    /// when that probe left: the probe reports them as the link's delivery rate.
+    bytes_since_probe: u64,
+    last_probe: Option<Instant>,
     /// When a message last arrived on this link.
     last_rx: Option<Instant>,
 }
 
-/// Loss recovery: the wait before asking for a missing number follows the links' current delay
-/// difference (+ NACK_MARGIN), kept between NACK_WAIT_MIN and NACK_WAIT_MAX. The maximum leaves
+/// Loss recovery: the wait before asking for a missing number covers the latest a message can
+/// plausibly arrive: the slowest link's average delay + JITTER_FACTOR x its jitter, minus the
+/// fastest link's average delay, + NACK_MARGIN; kept between NACK_WAIT_MIN and NACK_WAIT_MAX.
+/// (TCP sets its own re-send timer the same way: average + 4 x deviation.) The maximum leaves
 /// room in the 100 ms reorder timeout for asking and for the copy's trip.
+/// Before the jitter was counted, a jumpy 4G link made ~23% of a download re-sent copies of
+/// messages that were only late, which also ate the other link's bandwidth.
 const NACK_MARGIN_MS: f64 = 5.0;
 const NACK_WAIT_MIN_MS: f64 = 10.0;
-const NACK_WAIT_MAX_MS: f64 = 60.0;
+const NACK_WAIT_MAX_MS: f64 = 80.0;
+const JITTER_FACTOR: f64 = 4.0;
 
 impl Shared {
     /// Sends `msg` on link `id` and counts it for the dashboard. Every message to the server
@@ -763,17 +776,23 @@ async fn link_receiver(
             let mut rx = shared.link_rx.lock().unwrap();
             let r = &mut rx[id as usize];
             r.msgs += 1;
+            r.bytes_since_probe += (n + mlv_proto::IP_UDP_LEN) as u64;
             let min = r.delay_min_ms.map_or(delay, |m| m.min(delay));
             r.delay_min_ms = Some(min);
             r.queue_max_ms = r.queue_max_ms.max(delay - min);
             r.queue_sum_ms += delay - min;
             r.queue_count += 1;
             // Smoothed delay: 7/8 of the old value + 1/8 of the new one (an "exponential moving
-            // average": recent messages count most, single spikes don't jump it around).
-            r.delay_avg_ms = Some(match r.delay_avg_ms {
-                Some(avg) => avg * 0.875 + delay as f64 * 0.125,
-                None => delay as f64,
-            });
+            // average": recent messages count most, single spikes don't jump it around). The
+            // jitter is smoothed the same way, with 3/4 + 1/4 (it should react faster).
+            let d = delay as f64;
+            match r.delay_avg_ms {
+                Some(avg) => {
+                    r.delay_dev_ms = r.delay_dev_ms * 0.75 + (d - avg).abs() * 0.25;
+                    r.delay_avg_ms = Some(avg * 0.875 + d * 0.125);
+                }
+                None => r.delay_avg_ms = Some(d),
+            }
             r.last_rx = Some(Instant::now());
         }
 
@@ -859,12 +878,30 @@ async fn prober(shared: Arc<Shared>, id: u16) -> io::Result<()> {
             r.queue_count = 0;
             queue_us
         };
+        // The delivery rate: bytes received on this link since the previous probe, per second
+        // (in kilobits per second). No bytes: no information (NO_DATA), like the queue.
+        let rx_kbit = {
+            let mut rx = shared.link_rx.lock().unwrap();
+            let r = &mut rx[id as usize];
+            let now = Instant::now();
+            let rx_kbit = match r.last_probe {
+                Some(last) if r.bytes_since_probe > 0 => {
+                    let secs = now.duration_since(last).as_secs_f64().max(0.001);
+                    (r.bytes_since_probe as f64 * 8.0 / secs / 1000.0) as u32
+                }
+                _ => Probe::NO_DATA,
+            };
+            r.bytes_since_probe = 0;
+            r.last_probe = Some(now);
+            rx_kbit
+        };
         let probe = Probe {
             sent_us: shared.now_us(),
             rtt_us,
             // The download ceiling: the user's limit from the dashboard, or the link's own.
             rate_kbit: (dashboard::down_ceiling(&shared, id) * 1000.0) as u32,
             queue_us,
+            rx_kbit,
         };
 
         // On a link that is down, tell the server we hear nothing from it there.
@@ -930,23 +967,31 @@ async fn reorder_to_tun(
             dev.send(&packet).await?;
         }
 
-        // Loss recovery: how long to wait before asking: the difference between the latest and
-        // the earliest-arriving link right now (links heard from in the last second), + margin.
+        // Loss recovery: how long to wait before asking: from the earliest-arriving link's
+        // average delay to the latest a message can plausibly arrive on any link (its average +
+        // 4 x its jitter), + margin. Only links heard from in the last second count.
         let wait_ms = {
             let rx = shared.link_rx.lock().unwrap();
-            let delays: Vec<f64> = rx
+            let recent: Vec<&LinkRx> = rx
                 .iter()
                 .filter(|r| {
                     r.last_rx
                         .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
                 })
-                .filter_map(|r| r.delay_avg_ms)
                 .collect();
-            let spread = match (
-                delays.iter().copied().reduce(f64::max),
-                delays.iter().copied().reduce(f64::min),
-            ) {
-                (Some(max), Some(min)) => max - min,
+            let earliest = recent
+                .iter()
+                .filter_map(|r| r.delay_avg_ms)
+                .reduce(f64::min);
+            let latest = recent
+                .iter()
+                .filter_map(|r| {
+                    r.delay_avg_ms
+                        .map(|avg| avg + JITTER_FACTOR * r.delay_dev_ms)
+                })
+                .reduce(f64::max);
+            let spread = match (latest, earliest) {
+                (Some(latest), Some(earliest)) => latest - earliest,
                 _ => 0.0,
             };
             (spread + NACK_MARGIN_MS).clamp(NACK_WAIT_MIN_MS, NACK_WAIT_MAX_MS)
@@ -1098,6 +1143,22 @@ async fn link_monitor(
                 return Ok(());
             }
             *shared.session.lock().unwrap() = Some(session);
+            // After a reconnect the server is usually a restarted program, whose clock (the send
+            // times in its messages) starts again from zero. Our delay measurements compare
+            // against the smallest delay seen so far, which belongs to the old clock: every new
+            // message would look as if it had waited a very long time, the probes would report a
+            // huge queue, and the server would slow the links down to the minimum (seen on the
+            // real Windows test: 0.5 Mbit/s after a server update). So start them afresh. A
+            // re-key talks to the same server program, whose clock goes on, so it keeps them.
+            if reconnect {
+                let mut rx = shared.link_rx.lock().unwrap();
+                for link in rx.iter_mut() {
+                    *link = LinkRx {
+                        msgs: link.msgs,
+                        ..LinkRx::default()
+                    };
+                }
+            }
             let mut heard = shared.last_heard.lock().unwrap();
             for t in heard.iter_mut() {
                 *t = Instant::now(); // give every link a fresh chance

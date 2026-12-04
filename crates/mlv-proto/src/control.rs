@@ -22,7 +22,8 @@
 // These payloads come right after the 20-byte header (see header.rs). Numbers are big-endian,
 // like the header.
 
-/// Probe payload: 20 bytes.
+/// Probe payload: 24 bytes (20 before the delivery rate was added; a 20-byte probe from an older
+/// client is still read, with `rx_kbit` = NO_DATA).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Probe {
     /// The client's clock when it sent the probe, in microseconds since the client started.
@@ -36,6 +37,11 @@ pub struct Probe {
     /// previous probe, in microseconds; Probe::NO_DATA if none arrived ("no data" must not look
     /// like "no queue": a link whose messages are all lost would otherwise get a higher rate).
     pub queue_us: u32,
+    /// How fast the server's messages really arrived on this link since the previous probe
+    /// (the "delivery rate"), in kilobits per second, counting their IP and UDP headers;
+    /// Probe::NO_DATA if none arrived. A link can never deliver more than it can carry, so this
+    /// tells the server the link's real speed (see Scheduler::delivery_sample).
+    pub rx_kbit: u32,
 }
 
 /// ProbeAck payload: 8 bytes, a count (1 byte), then 6 bytes per link reported.
@@ -90,7 +96,9 @@ impl Probe {
     /// `queue_us` value meaning "no message arrived on this link since the last probe".
     pub const NO_DATA: u32 = u32::MAX;
 
-    pub const LEN: usize = 20;
+    pub const LEN: usize = 24;
+    /// The size of a probe from a client older than the delivery rate (no `rx_kbit`).
+    pub const OLD_LEN: usize = 20;
 
     pub fn encode(&self) -> [u8; Probe::LEN] {
         let mut out = [0u8; Probe::LEN];
@@ -98,18 +106,24 @@ impl Probe {
         out[8..12].copy_from_slice(&self.rtt_us.to_be_bytes());
         out[12..16].copy_from_slice(&self.rate_kbit.to_be_bytes());
         out[16..20].copy_from_slice(&self.queue_us.to_be_bytes());
+        out[20..24].copy_from_slice(&self.rx_kbit.to_be_bytes());
         out
     }
 
     /// Reads a probe from the payload; None if the payload is too short.
     pub fn decode(payload: &[u8]) -> Option<Probe> {
         // get(..) returns None instead of crashing when the payload is shorter than asked for.
-        let bytes = payload.get(..Probe::LEN)?;
+        let bytes = payload.get(..Probe::OLD_LEN)?;
+        // The delivery rate, if this probe has it (a newer client).
+        let rx_kbit = payload.get(20..24).map_or(Probe::NO_DATA, |b| {
+            u32::from_be_bytes(b.try_into().unwrap())
+        });
         Some(Probe {
             sent_us: u64::from_be_bytes(bytes[0..8].try_into().unwrap()),
             rtt_us: u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
             rate_kbit: u32::from_be_bytes(bytes[12..16].try_into().unwrap()),
             queue_us: u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
+            rx_kbit,
         })
     }
 }
@@ -167,8 +181,13 @@ mod tests {
             rtt_us: 10_000,
             rate_kbit: 50_000,
             queue_us: 12_345,
+            rx_kbit: 41_000,
         };
         assert_eq!(Probe::decode(&probe.encode()), Some(probe));
+        // A probe from an older client (20 bytes, no delivery rate) is still read.
+        let old = Probe::decode(&probe.encode()[..Probe::OLD_LEN]).unwrap();
+        assert_eq!(old.rx_kbit, Probe::NO_DATA);
+        assert_eq!(old.queue_us, 12_345);
     }
 
     #[test]

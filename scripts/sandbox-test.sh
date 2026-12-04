@@ -23,7 +23,8 @@
 #      before loss recovery this was 4%: 48 -> 2 Mbit/s)
 #  11. a ping keeps going while link A dies                           (failover works)
 #  12. link A is taken back into use when it comes back               (links are re-added)
-#  13. after a server restart, the client reconnects by itself        (reconnect works)
+#  13. after a server restart, the client reconnects by itself and   (reconnect works)
+#      downloads at >= 70% of normal speed
 #  M7 (the spec's missing parts):
 #  14. cable C is removed and created again (like a phone unplugged and plugged back in):
 #      the client re-opens the link by itself and uses it again       (card comes back)
@@ -393,10 +394,19 @@ for _ in $(seq 100); do # up to 10 seconds
   grep -q 'reconnected' "$WORK/client-both.log" && RECONNECTED=yes && break
   sleep 0.1
 done
+# The new server's clock starts from zero again, so the client must also start its delay
+# measurements afresh, or it reports huge queues and the server slows every link to the minimum
+# (seen on the real Windows test: 0.5 Mbit/s after a server update). So also measure the speed.
+SPEED_RS=0
 if [ "$RECONNECTED" = yes ] && ip netns exec mlv-client ping -c 3 -W 2 10.8.0.1 > /dev/null 2>&1; then
-  pass "after a server restart, the client reconnects by itself"
+  sleep 2 # let the links' rates settle after the new handshake
+  read -r CODE_RS SPEED_RS <<< "$(download restart)"
+fi
+RS_PERCENT="$(awk -v r="$SPEED_RS" -v b="$SPEED_BOTH" 'BEGIN { printf "%.0f", (b > 0) ? 100 * r / b : 0 }')"
+if [ "$RECONNECTED" = yes ] && [ "$RS_PERCENT" -ge 70 ]; then
+  pass "after a server restart, the client reconnects by itself ($SPEED_RS Mbit/s, $RS_PERCENT% of normal)"
 else
-  fail "after a server restart, the client reconnects by itself (see $WORK/client-both.log)"
+  fail "after a server restart, the client reconnects by itself (reconnected: $RECONNECTED, $SPEED_RS Mbit/s = $RS_PERCENT%; see $WORK/client-both.log)"
 fi
 
 # --- Step 3b: M7, the spec's missing parts --------------------------------------------------

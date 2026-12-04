@@ -264,28 +264,64 @@ const HALVES: [&str; 2] = ["0.0.0.0/1", "128.0.0.0/1"];
 
 /// Adds the tunnel routes. store=active: only until the next restart of Windows, so a crash
 /// never leaves the PC without Internet for good.
+///
+/// The card is named by its number, not its name: after a client was killed without cleaning
+/// up, Windows can briefly have a leftover card also called "mlv0", and routes added by name
+/// went to that one and vanished with it. Afterwards we check that both routes are really
+/// there, and try again a few times if not.
 pub fn add_tunnel_route(tun: &str) -> io::Result<()> {
-    for prefix in HALVES {
-        let interface = format!("interface={tun}");
-        let prefix_arg = format!("prefix={prefix}");
-        run_netsh(&[
-            "interface",
-            "ipv4",
-            "add",
-            "route",
-            &prefix_arg,
-            &interface,
-            "metric=1",
-            "store=active",
-        ])?;
+    for _ in 0..5 {
+        let index = card_index(tun)
+            .ok_or_else(|| io::Error::other(format!("no network adapter named '{tun}'")))?;
+        for prefix in HALVES {
+            let interface = format!("interface={index}");
+            let prefix_arg = format!("prefix={prefix}");
+            // "already exists" is fine: the route is there.
+            let _ = run_netsh(&[
+                "interface",
+                "ipv4",
+                "add",
+                "route",
+                &prefix_arg,
+                &interface,
+                "metric=1",
+                "store=active",
+            ]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if HALVES.iter().all(|prefix| route_exists(prefix, index)) {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err(io::Error::other(
+        "could not add the tunnel routes (netsh interface ipv4 add route)",
+    ))
+}
+
+/// True if the route `prefix` through adapter number `index` is in Windows' route table.
+/// `netsh interface ipv4 show route` prints one route per line, with the prefix and the
+/// adapter's number among the columns.
+fn route_exists(prefix: &str, index: u32) -> bool {
+    let Ok(out) = Command::new("netsh")
+        .args(["interface", "ipv4", "show", "route"])
+        .output()
+    else {
+        return false;
+    };
+    let index = index.to_string();
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.contains(&prefix) && words.contains(&index.as_str())
+    })
 }
 
 /// Removes the tunnel routes (they also go away by themselves with the tunnel card).
 pub fn remove_tunnel_route(tun: &str) {
+    let interface = match card_index(tun) {
+        Some(index) => format!("interface={index}"),
+        None => format!("interface={tun}"),
+    };
     for prefix in HALVES {
-        let interface = format!("interface={tun}");
         let prefix_arg = format!("prefix={prefix}");
         let _ = run_netsh(&[
             "interface",
