@@ -445,8 +445,8 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
       <li><a href="#how">How it works</a></li>
       <li><a href="#protocol">Protocol</a></li>
       <li><a href="#setup">Setup</a></li>
-      <li><a href="#in-action">In action</a></li>
       <li><a href="#diagrams">Diagrams</a></li>
+      <li><a href="#in-action">In action</a></li>
       <li><a href="#results">Results</a></li>
     </ul>
     <div class="nav__end">
@@ -712,25 +712,8 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
   </div>
 </section>
 
-<!-- 8b. MultiLink in action: a screen recording. The video (tutorial.mp4) lives on the public site (GitHub Pages), next to the page,
-     so the copy of this page served by the client loads it from there too (it needs the Internet).
-     preload="none": nothing is downloaded until the visitor presses play. -->
-<section class="in-action ground-inverse" id="in-action">
-  <div class="wrap">
-    <h2>MultiLink in action</h2>
-    <p class="lead">A screen recording of MultiLink VPN at work on the Windows PC.</p>
-    <div class="player">
-      <video controls preload="none" playsinline
-        poster="https://kuftatv.github.io/multilink-vpn-site/tutorial.jpg"
-        aria-label="MultiLink in action, a 3-minute screen recording">
-        <source src="https://kuftatv.github.io/multilink-vpn-site/tutorial.mp4" type="video/mp4">
-      </video>
-    </div>
-  </div>
-</section>
-
 <!-- 8b. Method: the incremental V-model, before the milestones it was used for. -->
-<section id="method">
+<section class="ground-surface" id="method">
   <div class="wrap method">
     <div class="method-text">
       <h2>Built as an incremental V&#8209;model</h2>
@@ -749,7 +732,7 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
 </section>
 
 <!-- 9. How it was built. -->
-<section class="ground-surface" id="built">
+<section id="built">
   <div class="wrap grid split">
     <div class="text-col">
       <h2>Ten MultiLink milestones in three weeks</h2>
@@ -771,7 +754,7 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
 </section>
 
 <!-- 9b. Diagrams: the specification's figures (PNG files in figures/, opened full size on click). -->
-<section class="diagrams" id="diagrams">
+<section class="diagrams ground-surface" id="diagrams">
   <div class="wrap">
     <h2>MultiLink in diagrams</h2>
     <p class="lead">The figures from the project&rsquo;s specification. Select one to open it full size.</p>
@@ -822,7 +805,24 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
   </div>
 </section>
 
-<!-- 9d. Next: what the project could do next, in plain words. -->
+<!-- 9d. MultiLink in action: a screen recording. The video (tutorial.mp4) lives on the public site (GitHub Pages), next to the page,
+     so the copy of this page served by the client loads it from there too (it needs the Internet).
+     preload="none": nothing is downloaded until the visitor presses play. -->
+<section class="in-action ground-inverse" id="in-action">
+  <div class="wrap">
+    <h2>MultiLink in action</h2>
+    <p class="lead">A screen recording of MultiLink VPN at work on the Windows PC.</p>
+    <div class="player">
+      <video controls preload="none" playsinline
+        poster="https://kuftatv.github.io/multilink-vpn-site/tutorial.jpg"
+        aria-label="MultiLink in action, a 3-minute screen recording">
+        <source src="https://kuftatv.github.io/multilink-vpn-site/tutorial.mp4" type="video/mp4">
+      </video>
+    </div>
+  </div>
+</section>
+
+<!-- 9e. Next: what the project could do next, in plain words. -->
 <section class="next-sec ground-surface" id="next">
   <div class="wrap">
     <h2>What comes next</h2>
