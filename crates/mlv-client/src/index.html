@@ -1,0 +1,954 @@
+<!doctype html>
+<!-- MultiLink VPN: the project's index page. Served by mlv-client itself (dashboard.rs embeds this
+     file with include_str!) at http://localhost:8099/index, next to the dashboard at "/".
+     One file: its styles and scripts are all inside it. Only the two web fonts come from the
+     Internet; without them the page falls back to the system's fonts and still works.
+     Colours: blue = Ethernet / Wi-Fi, amber = 4G, ink = the tunnel (the same on the dashboard).
+     Every number on this page was measured on the real system or the sandbox. -->
+<html lang="en" data-type="software" data-radius="soft" data-buttons="pill">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MultiLink VPN: one download over Ethernet and 4G</title>
+<meta name="description" content="MultiLink VPN is a link-aggregation VPN written in Rust: it splits every packet across home Ethernet or Wi-Fi and a phone's 4G, so a single download uses both.">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<meta name="theme-color" content="#fbfbfd">
+<meta property="og:title" content="MultiLink VPN">
+<meta property="og:description" content="A link-aggregation VPN in Rust: one download over Ethernet or Wi-Fi and 4G at once.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 22'%3E%3Crect x='2' width='3' height='12' fill='%232f6fde'/%3E%3Crect x='9' width='3' height='12' fill='%23e8890c'/%3E%3Crect x='4' y='13' width='6' height='9' fill='%231d1d1f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400..700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<!-- Where the page is shown: served by the client on this PC (or opened as a file), or on the
+     web (GitHub Pages). On the PC its main button opens the dashboard; on the web, where there is
+     no dashboard, it is the download. "only-local" / "only-web" parts are shown accordingly. -->
+<script>if(location.protocol==='file:'||/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname))document.documentElement.classList.add('on-client')</script>
+<!-- Motion: by default the page follows the system's "reduce motion" setting (on Windows:
+     Settings > Accessibility > Visual effects > Animation effects). The Motion switch in the nav
+     overrides it for this page and is remembered in this browser ("mlv-motion" = on / off).
+     The class "calm" on <html> stops every animation; it is set here, before the page is drawn. -->
+<script>(function(){var s=null;try{s=localStorage.getItem('mlv-motion')}catch(e){}var d=document.documentElement;d.classList.add('js-motion');if(s==='off'||(s!=='on'&&matchMedia('(prefers-reduced-motion: reduce)').matches))d.classList.add('calm')})()</script>
+<style>
+:root {
+  --p-bg: #fbfbfd; --p-surface: #f2f3f5; --p-ink: #1d1d1f; --p-muted: #4d4d52;
+  --p-accent: #1d1d1f; --p-accent-ink: #fbfbfd; --p-action: #1d1d1f; --p-action-ink: #fbfbfd;
+  --p-inv-bg: #1d1d1f; --p-inv-surface: #2a2a2c; --p-inv-ink: #fbfbfd; --p-inv-muted: #b4b4b8;
+  --font-display: "Familjen Grotesk", system-ui, sans-serif;
+  --font-text: "Familjen Grotesk", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+
+  /* The project's own link colours (the same as the dashboard's). */
+  --lane-a: #2f6fde;   /* Ethernet / Wi-Fi */
+  --lane-b: #e8890c;   /* 4G */
+  --line: #dcdde1;
+  --r-md: 14px; --r-lg: 22px;
+  --nav-h: 64px;
+  --padt: 120px; --padb: 64px;
+  --gut: clamp(20px, 4.4vw, 64px);
+  --ease: cubic-bezier(.22, .61, .36, 1);
+  --accent: var(--p-ink);
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 0; scroll-behavior: auto; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--p-bg); color: var(--p-ink); font: 400 17px/1.5 var(--font-text);
+       -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+a { color: inherit; }
+img, svg { display: block; max-width: 100%; }
+:focus-visible { outline: 2px solid var(--lane-a); outline-offset: 3px; border-radius: 6px; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: 0; }
+.key.a { background: var(--lane-a); } .key.b { background: var(--lane-b); } .key.t { background: var(--p-ink); }
+
+/* ---- One container for every block: the same left and right lines ---- */
+.wrap { position: relative; z-index: 1; height: 100%; width: min(1200px, calc(100% - 2 * var(--gut))); margin: 0 auto; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 24px; align-items: start; }
+
+/* ---- Nav ---- */
+header.nav { position: fixed; inset: 0 0 auto; z-index: 50; height: var(--nav-h);
+  background: color-mix(in srgb, var(--p-bg) 82%, transparent); backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px); border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.skip { position: absolute; left: 0; top: -80px; z-index: 100; background: var(--p-ink); color: var(--p-bg);
+  padding: 12px 18px; border-radius: 99px; text-decoration: none; }
+.skip:focus { top: 10px; }
+.nav__in { position: relative; height: 100%; width: min(1200px, calc(100% - 2 * var(--gut))); margin: 0 auto;
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 17px; letter-spacing: -0.01em;
+  text-decoration: none; min-height: 44px; justify-self: start; }
+.mark { width: 16px; height: 20px; flex: none; }
+.nav__links { display: flex; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.nav__links a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; font-size: 14px;
+  color: var(--p-muted); text-decoration: none; position: relative; }
+.nav__links a::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 10px; height: 1px;
+  background: currentColor; transform: scaleX(0); transform-origin: left; transition: transform .35s var(--ease); }
+.nav__links a:hover, .nav__links a[aria-current] { color: var(--p-ink); }
+.nav__links a:hover::after, .nav__links a[aria-current]::after { transform: scaleX(1); }
+.nav__end { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+/* On the web the nav holds both buttons; where that gets tight, the hero keeps the dashboard one. */
+@media (max-width: 1100px) { .nav-dash { display: none; } }
+.menu-btn { display: none; width: 44px; height: 44px; border: 0; background: none; border-radius: 99px; cursor: pointer; color: var(--p-ink); }
+.menu-btn span { display: block; width: 18px; height: 1.5px; background: currentColor; margin: 5px auto; transition: transform .3s var(--ease); }
+.menu-btn[aria-expanded="true"] span:first-child { transform: translateY(3.25px) rotate(45deg); }
+.menu-btn[aria-expanded="true"] span:last-child { transform: translateY(-3.25px) rotate(-45deg); }
+
+/* ---- Buttons: pill, one pair ---- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 22px;
+  border-radius: 99px; font: 500 15px/1 var(--font-text); text-decoration: none; cursor: pointer; border: 1px solid transparent;
+  transition: transform .25s var(--ease), background-color .25s var(--ease), box-shadow .25s var(--ease), border-color .25s var(--ease); white-space: nowrap; }
+.btn--main { background: var(--p-action); color: var(--p-action-ink); }
+.btn--main:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(29, 29, 31, .18); }
+.btn--alt { background: transparent; color: var(--p-ink); border-color: color-mix(in srgb, var(--p-ink) 22%, transparent); }
+.btn--alt:hover { transform: translateY(-1px); border-color: var(--p-ink); }
+.btn:active { transform: translateY(0) scale(.97); box-shadow: none; transition-duration: .08s; }
+.btn svg { width: 12px; height: 12px; transition: transform .25s var(--ease); }
+.btn:hover svg { transform: translateX(3px); }
+
+/* ---- Sections: one screen each ---- */
+main > section, footer.closing { position: relative; height: calc(var(--h, 1) * 100svh);
+  padding: var(--padt) 0 var(--padb); overflow: clip; }
+.ground-surface { background: var(--p-surface); }
+.ground-inverse { background: var(--p-inv-bg); color: var(--p-inv-ink); --p-muted: var(--p-inv-muted); --line: #3a3a3d; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: var(--display-weight); margin: 0; }
+h2 { font-size: clamp(36px, 4.4vw, 60px); line-height: 1.04; letter-spacing: var(--display-tracking); max-width: 16ch; text-wrap: balance; }
+h3 { font-size: 21px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 500; }
+.lead { font-size: clamp(18px, 1.5vw, 20px); line-height: 1.5; color: var(--p-muted); max-width: 42ch; margin: 20px 0 0; text-wrap: pretty; }
+.eyebrow { font: 500 14px/1.2 var(--font-mono); color: var(--p-muted); margin: 0 0 16px; }
+.text-col { grid-column: 1 / span 5; }
+.pic-col { grid-column: 7 / span 6; height: 100%; position: relative; }
+/* A split fills its screen: one row as tall as the section's content box, the picture all of it. */
+.split { height: 100%; grid-template-rows: minmax(0, 1fr); }
+
+/* Panels: every picture of the page sits on one (the same corners, line and ground). */
+.panel { position: relative; height: 100%; background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg);
+  display: flex; flex-direction: column; justify-content: center; padding: 40px; overflow: hidden; }
+.ground-surface .panel { background: var(--p-bg); }
+
+/* ---- Hero (split: words left, the dashboard right) ---- */
+.hero-text { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.hero__text { grid-column: 1 / span 5; }
+.hero h1 { font-size: clamp(40px, 5vw, 72px); line-height: 1.02; letter-spacing: var(--display-tracking-xl); max-width: 12ch; }
+.hero .lead { max-width: 42ch; margin-top: 24px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+.hero__media { grid-column: 7 / span 6; height: 100%; min-height: 0; position: relative; }
+.m-enter:not(.m-enter-done) [data-enter] .hero__text > *, .m-enter:not(.m-enter-done) [data-enter] .hero__media { opacity: 0; transform: translateY(18px); }
+[data-enter] .hero__text > * { transition: opacity .9s var(--ease), transform .9s var(--ease); }
+[data-enter] .hero__text > :nth-child(2) { transition-delay: .06s; }
+[data-enter] .hero__text > :nth-child(3) { transition-delay: .12s; }
+[data-enter] .hero__text > :nth-child(4) { transition-delay: .18s; }
+[data-enter] .hero__media { transition: opacity 1.1s var(--ease) .15s, transform 1.1s var(--ease) .15s; }
+
+/* The app window: the client's own dashboard, as it looks. */
+.app { height: 100%; border-radius: var(--r-lg); background: #fff; border: 1px solid var(--line);
+  box-shadow: 0 30px 80px -30px rgba(29, 29, 31, .28); overflow: hidden; display: flex; flex-direction: column; }
+.app__bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--line); flex: none; }
+.app__bar i { width: 11px; height: 11px; border-radius: 50%; background: #e3e3e6; }
+.app__url { margin: 0 auto; font: 500 12px/1 var(--font-mono); color: var(--p-muted); background: var(--p-surface); padding: 7px 14px; border-radius: 99px; }
+.app__body { flex: 1; padding: 22px; display: flex; flex-direction: column; gap: 16px; min-height: 0; position: relative; }
+.dash-total b { display: block; font: 500 44px/1 var(--font-display); letter-spacing: -0.03em; }
+.dash-total span { font-size: 12px; color: var(--p-muted); }
+.dash-links { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dash-link { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; padding: 14px 14px 12px; }
+/* The link's colour as a strip along the top, clipped by the rounded corners (like the real dashboard). */
+.dash-link::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--c); }
+.dash-link p { margin: 0; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.dash-link small { font-weight: 500; font-size: 11px; color: var(--p-muted); }
+.dash-link b { display: block; font: 500 26px/1.1 var(--font-display); margin-top: 8px; letter-spacing: -0.02em; }
+.dash-link span.u { font-size: 11px; color: var(--p-muted); }
+.toggle { width: 30px; height: 18px; border-radius: 99px; background: #1f8f4e; position: relative; flex: none; }
+.toggle::after { content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff; top: 2px; right: 2px; }
+.dash-chart { flex: 1; min-height: 90px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 8px; display: flex; flex-direction: column; }
+.dash-chart p { margin: 0; font-size: 12px; font-weight: 600; display: flex; justify-content: space-between; }
+.dash-chart p span { font-weight: 400; color: var(--p-muted); }
+.chart { flex: 1; min-height: 50px; margin-top: 6px; width: 100%; }
+.chart .run { animation: chart-run 4s linear infinite; }
+@keyframes chart-run { to { transform: translateX(-400px); } }
+.float { position: absolute; top: 22px; right: 22px; width: 240px; background: #fff; border: 1px solid var(--line);
+  border-radius: var(--r-md); padding: 14px 16px; }
+.float p { margin: 0; font-size: 13px; color: var(--p-muted); display: flex; align-items: center; gap: 8px; }
+.float b { display: block; font: 500 28px/1.1 var(--font-display); letter-spacing: -0.02em; margin-top: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #1f8f4e; animation: breathe 2.4s ease-in-out infinite; flex: none; }
+@keyframes breathe { 50% { opacity: .35; } }
+
+/* Pause control on every looping picture. */
+.pause { position: absolute; right: 14px; bottom: 14px; z-index: 3; width: 44px; height: 44px; border-radius: 50%;
+  border: 1px solid var(--line); background: color-mix(in srgb, #fff 88%, transparent); color: var(--p-ink); cursor: pointer;
+  display: grid; place-items: center; transition: transform .2s var(--ease); }
+.pause:hover { transform: scale(1.06); }
+.pause:active { transform: scale(.95); }
+.pause svg { width: 12px; height: 12px; }
+.ground-inverse .pause { background: #2a2a2c; color: var(--p-inv-ink); border-color: #3a3a3d; }
+.is-paused, .is-paused * { animation-play-state: paused !important; }
+
+/* ---- Problem: bars ---- */
+.bars { display: grid; gap: 40px; }
+.bar-row p { margin: 0 0 12px; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: 16px; color: var(--p-muted); }
+.bar-row p b { font: 500 clamp(30px, 3vw, 44px)/1 var(--font-display); color: var(--p-ink); letter-spacing: -0.02em; }
+.track { height: 18px; border-radius: 99px; background: #e8e8ec; display: flex; overflow: hidden; }
+.track i { height: 100%; }
+.track .fill { transform-origin: left; animation: fill-in 4s var(--ease) infinite; }
+@keyframes fill-in { 0% { transform: scaleX(0); } 30%, 85% { transform: scaleX(1); } 100% { transform: scaleX(1); opacity: .2; } }
+.panel .keys { display: flex; gap: 24px; margin: 8px 0 0; font-size: 15px; color: var(--p-muted); }
+
+/* ---- How it works (dark, iris-opens) ---- */
+.how .wrap { display: flex; flex-direction: column; }
+
+/* Tutorial: the video fills what is left of the screen under its heading, 16:9, never cropped. */
+.tutorial .wrap { display: flex; flex-direction: column; }
+.player { flex: 1; min-height: 0; margin-top: 32px; display: grid; place-items: center; }
+.player video { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; width: 100%; height: auto; display: block;
+  background: #000; border-radius: var(--r-lg); object-fit: contain; }
+@media (min-width: 1024px) { .player video { width: auto; height: 100%; } }
+.flow { flex: 1; min-height: 260px; position: relative; margin-top: 32px; display: grid; place-items: center;
+  background: #262628; border-radius: var(--r-lg); padding: 32px; }
+.flow svg { width: 100%; height: 100%; max-height: 420px; }
+.flow text { font-family: var(--font-text); fill: var(--p-inv-ink); }
+
+/* ---- Cards (with a small picture each) ---- */
+.cards-sec .wrap { display: flex; flex-direction: column; }
+.cards { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px; }
+.card { background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 28px; display: flex; flex-direction: column; gap: 10px;
+  transition: transform .3s var(--ease), box-shadow .3s var(--ease); }
+.ground-surface .card { background: var(--p-bg); }
+.card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -18px rgba(29, 29, 31, .35); }
+.card p { margin: 0; font-size: 16px; line-height: 1.5; color: var(--p-muted); }
+.card .tag { font: 500 13px/1.2 var(--font-mono); color: var(--p-muted); }
+.card .pic { flex: 1; min-height: 150px; border-radius: var(--r-md); background: var(--p-surface); margin-bottom: 12px; display: grid; place-items: center; padding: 18px; }
+.ground-surface .card .pic { background: #ebecef; }
+.card .pic svg { width: 100%; height: 100%; max-height: 180px; }
+.card .pic text { font-family: var(--font-mono); font-size: 13px; fill: var(--p-ink); }
+.card .big { font: 500 clamp(34px, 3.2vw, 46px)/1 var(--font-display); letter-spacing: -0.03em; }
+
+/* Header layout */
+.fields { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; font: 500 15px/1 var(--font-mono); }
+.fields div { border-radius: 12px; padding: 22px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.fields span { font-weight: 400; font-size: 12px; opacity: .75; }
+.f-sealed { background: var(--p-ink); color: var(--p-bg); }
+.f-copy { background: var(--p-surface); }
+.w1 { grid-column: span 1; } .w2 { grid-column: span 2; } .w4 { grid-column: span 4; }
+.fields .tall { padding: 44px 14px; font-size: 17px; }
+.legend { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 22px; font-size: 15px; color: var(--p-muted); }
+.legend i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; vertical-align: -2px; margin-right: 8px; }
+.facts { list-style: none; padding: 0; margin: 32px 0 0; display: grid; gap: 16px; }
+.facts li { display: grid; grid-template-columns: 6.5em 1fr; gap: 14px; font-size: 16px; line-height: 1.45; max-width: 46ch; color: var(--p-muted); }
+.facts b { font: 500 15px/1.5 var(--font-mono); color: var(--p-ink); }
+
+/* Scheduler */
+.lane { display: grid; grid-template-columns: 64px 1fr 96px; align-items: center; gap: 16px; margin-bottom: 26px; font-size: 16px; }
+.lane .track { height: 44px; border-radius: 12px; background: #f0f0f3; }
+.lane .seg { height: 100%; transform-origin: left; animation: grow 3.6s var(--ease) infinite; }
+.lane .seg + .seg { animation-delay: .35s; }
+.lane .t { font: 500 22px/1 var(--font-display); display: flex; gap: 8px; align-items: center; }
+.lane .chosen { color: #17703c; animation: chosen 3.6s var(--ease) infinite; }
+@keyframes grow { 0% { transform: scaleX(0); } 35%, 88% { transform: scaleX(1); } 100% { transform: scaleX(1); opacity: .2; } }
+@keyframes chosen { 0%, 38% { opacity: 0; } 50%, 88% { opacity: 1; } 100% { opacity: 0; } }
+.legend i.light { opacity: .35; }
+
+/* Setup: terminal */
+.term { height: 100%; position: relative; background: #1d1d1f; color: #f5f5f7; border-radius: var(--r-lg);
+  font: 400 15px/1.8 var(--font-mono); overflow: hidden; display: flex; flex-direction: column; }
+.term__bar { height: 44px; display: flex; gap: 8px; align-items: center; padding: 0 16px; border-bottom: 1px solid #333336; flex: none; }
+.term__bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3a3d; }
+.term ol { list-style: none; margin: 0; padding: 28px 28px 72px; flex: 1; }
+.term li { white-space: pre-wrap; min-height: 1.8em; }
+.term .who { color: #a1a1a6; }
+.term .out { color: #8fd18f; }
+.term .cur::after { content: ""; display: inline-block; width: 8px; height: 1.1em; vertical-align: -3px; background: #f5f5f7; margin-left: 2px; animation: breathe 1s steps(1) infinite; }
+
+/* Milestones */
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.steps li { display: grid; grid-template-columns: 76px 1fr; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.steps li:last-child { border-bottom: 0; }
+.steps b { font: 500 14px/1.3 var(--font-mono); }
+.steps span { font-size: 17px; }
+.steps small { display: block; font-size: 14px; color: var(--p-muted); margin-top: 2px; }
+
+/* Results */
+.results .wrap { display: flex; flex-direction: column; }
+.figure { font: 400 clamp(36px, 4.4vw, 60px)/1 var(--font-display); letter-spacing: var(--display-tracking-xl); margin: 24px 0 0; }
+.figure-sub { font-size: clamp(18px, 1.6vw, 22px); color: var(--p-muted); margin: 14px 0 0; max-width: 52ch; }
+table { border-collapse: collapse; width: 100%; margin-top: auto; font-size: 16px; }
+th { text-align: left; font-weight: 500; color: var(--p-muted); padding: 0 16px 12px 0; border-bottom: 1px solid var(--p-ink); font-size: 14px; }
+td { padding: 16px 16px 16px 0; border-bottom: 1px solid var(--line); }
+td.r, th.r { text-align: right; padding-right: 0; }
+td b { font: 500 22px/1 var(--font-display); }
+
+/* Footer: the closing word, the main action and the columns, one screen */
+footer.closing { display: block; }
+footer.closing .wrap { display: flex; flex-direction: column; justify-content: space-between; }
+.close-word { font: 400 clamp(72px, 14.5vw, 220px)/.9 var(--font-display); letter-spacing: -0.05em; margin: 32px 0 0; display: flex; align-items: center; gap: .08em; }
+.close-word svg { width: .42em; height: .62em; flex: none; }
+.close-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 24px; }
+.close-row h2 { max-width: 20ch; }
+.close-row p { margin: 16px 0 0; font-size: 18px; color: var(--p-muted); max-width: 44ch; }
+.cols { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 24px; font-size: 15px; padding-top: 32px; border-top: 1px solid var(--line); }
+.cols h3 { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.cols p, .cols ul { margin: 0; color: var(--p-muted); line-height: 1.6; }
+.cols ul { list-style: none; padding: 0; }
+.cols a { display: inline-flex; min-height: 44px; align-items: center; text-decoration: none; }
+.cols a:hover { color: var(--p-ink); text-decoration: underline; }
+.legal { margin: 24px 0 0; font-size: 13px; color: var(--p-muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+
+/* ---- iris-opens (ported from the skill's moment) ---- */
+.mo-io { --mo-r: 0px; --mo-cx: 50%; --mo-cy: 50%; --mo-gap: clamp(8px, 1.2vw, 18px); }
+.mo-io > .mo-io__stage { position: absolute; inset: var(--mo-gap); z-index: 20; pointer-events: none; overflow: clip; border-radius: var(--r-lg); }
+.mo-io__cover { position: absolute; inset: 0; background: var(--p-surface);
+  -webkit-mask-image: radial-gradient(circle at var(--mo-cx) var(--mo-cy), transparent calc(var(--mo-r) - .5px), #000 var(--mo-r));
+  mask-image: radial-gradient(circle at var(--mo-cx) var(--mo-cy), transparent calc(var(--mo-r) - .5px), #000 var(--mo-r)); }
+.mo-io__ring { position: absolute; left: var(--mo-cx); top: var(--mo-cy); width: calc(var(--mo-r) * 2); height: calc(var(--mo-r) * 2);
+  transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid var(--lane-a); }
+.mo-io.is-open > .mo-io__stage { display: none; }
+
+/* ---- Smaller screens ---- */
+@media (max-width: 1023px) {
+  /* A section grows with what it holds, at least one screen; its picture stretches to its
+     bottom, so the space between sections stays the same everywhere. */
+  main > section { height: auto; min-height: calc(var(--h, 1) * 100svh); display: flex; flex-direction: column; }
+  main > section > .wrap { flex: 1; height: auto; display: flex; flex-direction: column; }
+  .split.grid { display: flex; flex-direction: column; }
+  .pic-col { flex: 1; display: flex; flex-direction: column; }
+  .pic-col > * { flex: 1; }
+  .results table { margin-top: 40px; }
+  .text-col, .pic-col { grid-column: 1 / -1; }
+  .pic-col { height: auto; margin-top: 40px; }
+  .panel { padding: 28px; }
+  .term { min-height: 380px; }
+  .hero__text { grid-column: 1 / -1; }
+  .cards { grid-template-columns: 1fr; }
+  .card .pic { min-height: 140px; flex: none; height: 160px; }
+  .cols { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 1023px) and (min-width: 761px) {
+  .hero { height: auto; min-height: 100svh; }
+  .hero__media { grid-column: 1 / -1; height: 560px; margin-top: 48px; }
+}
+@media (max-width: 760px) {
+  :root { --padt: 88px; --padb: 32px; --nav-h: 56px; }
+  .nav__in { grid-template-columns: 1fr auto; }
+  .nav__links { display: none; }
+  .nav__end .btn { display: none; }
+  .menu-btn { display: block; }
+  .nav.is-open .nav__links { display: flex; flex-direction: column; position: fixed; inset: var(--nav-h) 0 0; background: var(--p-bg);
+    padding: 24px var(--gut); gap: 0; }
+  .nav.is-open .nav__links a { font-size: 28px; color: var(--p-ink); min-height: 60px; padding: 0; border-bottom: 1px solid var(--line); }
+  .nav.is-open .nav__links a::after { display: none; }
+  /* The hero stays exactly one screen: words, buttons, then the window in what is left. */
+  .hero { height: 100svh; }
+  .hero-text { display: flex; flex-direction: column; }
+  .hero h1 { font-size: 38px; }
+  .hero .lead { font-size: 17px; line-height: 1.5; margin-top: 14px; }
+  .hero .eyebrow { margin-bottom: 10px; }
+  .actions { margin-top: 20px; gap: 10px; }
+  .actions .btn { flex: 1 1 100%; }
+  .hero__media { flex: 1; min-height: 200px; margin-top: 20px; }
+  .float, .dash-links, .dash-chart p { display: none; }
+  .app__body { padding: 14px; gap: 10px; }
+  .dash-total b { font-size: 32px; }
+  .dash-chart { min-height: 60px; }
+  .fields .tall { padding: 30px 10px; }
+  .fields div { padding: 16px 8px; font-size: 12px; }
+  .lane { grid-template-columns: 44px 1fr 84px; gap: 10px; }
+  .results table { font-size: 14px; }
+  td b { font-size: 18px; }
+  th { font-size: 12px; }
+  footer.closing { height: auto; min-height: 100svh; }
+  .close-word { font-size: 19vw; }
+}
+/* Motion off (the system asks for less motion, or the Motion switch is off): everything rests. */
+.calm *, .calm *::before, .calm *::after { animation: none !important; transition: none !important; }
+.calm.m-enter [data-enter] .hero__text > *, .calm.m-enter [data-enter] .hero__media { opacity: 1 !important; transform: none !important; }
+.calm .mo-io > .mo-io__stage { display: none; }
+.calm .lane .chosen { opacity: 1; }
+.calm .pause { display: none; }
+/* Without the script the switch can't work: then the system's setting alone decides. */
+@media (prefers-reduced-motion: reduce) {
+  html:not(.js-motion) *, html:not(.js-motion) *::before, html:not(.js-motion) *::after { animation: none !important; transition: none !important; }
+}
+
+/* On the PC (served by the client) or on the web (GitHub Pages): see the script in <head>. */
+html:not(.on-client) .only-local, .on-client .only-web { display: none !important; }
+
+/* The Motion switch in the nav. */
+.motion { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border: 0; background: none;
+  font: 500 13px/1 var(--font-text); color: var(--p-muted); cursor: pointer; border-radius: 99px; }
+.motion:hover { color: var(--p-ink); }
+.motion__track { position: relative; width: 30px; height: 18px; border-radius: 99px; background: var(--line); transition: background .2s var(--ease); }
+.motion__track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .2s var(--ease); }
+.motion[aria-checked="true"] .motion__track { background: var(--p-ink); }
+.motion[aria-checked="true"] .motion__track::after { transform: translateX(12px); }
+.motion .js-no { display: none; }
+</style>
+</head>
+<body>
+<header class="nav" id="nav">
+  <div class="nav__in">
+    <a class="skip" href="#main">Skip to the content</a>
+    <a class="brand" href="#top">
+      <svg class="mark" viewBox="0 0 18 22" aria-hidden="true">
+        <rect x="2" width="3" height="12" fill="#2f6fde"/><rect x="9" width="3" height="12" fill="#e8890c"/>
+        <rect x="4" y="13" width="6" height="9" fill="currentColor"/>
+      </svg>
+      MultiLink VPN
+    </a>
+    <ul class="nav__links" id="nav-links">
+      <li><a href="#how">How it works</a></li>
+      <li><a href="#protocol">Protocol</a></li>
+      <li><a href="#setup">Setup</a></li>
+      <li><a href="#tutorial">Tutorial</a></li>
+      <li><a href="#results">Results</a></li>
+    </ul>
+    <div class="nav__end">
+      <button class="motion" id="motion" type="button" role="switch" aria-checked="true">Motion <span class="motion__track" aria-hidden="true"></span></button>
+      <a class="btn btn--main js-dashboard only-local" href="/">Open the dashboard</a>
+      <a class="btn btn--alt only-web nav-dash" href="http://localhost:8099/">Open the dashboard</a>
+      <a class="btn btn--main only-web" href="https://github.com/KUFTATV/multilink-vpn-site/releases/latest">Download from GitHub</a>
+      <button class="menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open the menu"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- 1. Hero: what it is, one hard fact, the dashboard itself. -->
+<section class="hero" id="top" data-enter>
+  <div class="wrap"><div class="hero-text grid">
+    <div class="hero__text">
+      <p class="eyebrow">Written in Rust · Linux and Windows</p>
+      <h1>Link-aggregation VPN for home and 4G</h1>
+      <p class="lead">MultiLink VPN splits every packet between your Ethernet or Wi-Fi and your phone's 4G, so even a
+        single download uses both. One download on Ethernet and 4G reached 157.5 Mbit/s.</p>
+      <div class="actions">
+        <a class="btn btn--main js-dashboard only-local" href="/">Open the dashboard
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6h8.5M6.5 2.5 10 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+        <a class="btn btn--main only-web" href="https://github.com/KUFTATV/multilink-vpn-site/releases/latest">Download from GitHub
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v7.5M2.5 5.5 6 9l3.5-3.5M1.5 11h9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+        <a class="btn btn--alt only-local" href="https://github.com/KUFTATV/multilink-vpn-site/releases/latest">Download from GitHub</a>
+        <a class="btn btn--alt only-web" href="http://localhost:8099/">Open the dashboard</a>
+      </div>
+    </div>
+    <div class="hero__media">
+      <div class="app" data-ui role="img" aria-label="The MultiLink VPN dashboard: whole tunnel 143 Mbit/s down, Ethernet 36 and 4G 114">
+        <div class="app__bar"><i></i><i></i><i></i><span class="app__url">localhost:8099</span></div>
+        <div class="app__body">
+          <div class="dash-total num"><b>143</b><span>Mbit/s down, whole tunnel</span></div>
+          <div class="dash-links num">
+            <div class="dash-link" style="--c: var(--lane-a)"><p>Ethernet <span class="toggle"></span></p><b>36</b><span class="u">Mbit/s down</span></div>
+            <div class="dash-link" style="--c: var(--lane-b)"><p><span>Ethernet 2 <small>4G</small></span><span class="toggle"></span></p><b>114</b><span class="u">Mbit/s down</span></div>
+          </div>
+          <div class="dash-chart">
+            <p>Download <span>last 2 minutes</span></p>
+            <svg class="chart" viewBox="0 0 400 100" preserveAspectRatio="none">
+              <g class="run">
+                <path d="M0 26 C 40 18, 60 34, 100 24 S 160 14, 200 28 S 260 20, 300 22 S 360 30, 400 26 C 440 18, 460 34, 500 24 S 560 14, 600 28 S 660 20, 700 22 S 760 30, 800 26" fill="none" stroke="#1d1d1f" stroke-width="1.5" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+                <path d="M0 40 C 40 34, 60 48, 100 38 S 160 30, 200 44 S 260 36, 300 36 S 360 44, 400 40 C 440 34, 460 48, 500 38 S 560 30, 600 44 S 660 36, 700 36 S 760 44, 800 40" fill="none" stroke="#e8890c" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                <path d="M0 80 C 40 78, 60 82, 100 79 S 160 76, 200 81 S 260 78, 300 79 S 360 82, 400 80 C 440 78, 460 82, 500 79 S 560 76, 600 81 S 660 78, 700 79 S 760 82, 800 80" fill="none" stroke="#2f6fde" stroke-width="2" vector-effect="non-scaling-stroke"/>
+              </g>
+            </svg>
+          </div>
+          <div class="float">
+            <p><span class="dot"></span>HoYoPlay, one connection</p>
+            <b class="num">16.5 MB/s</b>
+          </div>
+        </div>
+      </div>
+      <button class="pause" type="button" aria-label="Pause the animation"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2"/></svg></button>
+    </div>
+  </div></div>
+</section>
+
+<!-- 2. The problem: a per-connection balancer gives one download one link. -->
+<section class="ground-surface" id="problem">
+  <div class="wrap grid split">
+    <div class="text-col">
+      <h2>One download uses one connection</h2>
+      <p class="lead">Load balancers spread whole connections over your links. A game launcher that downloads over
+        one connection stays at one link's speed, while the other link sits idle.</p>
+    </div>
+    <div class="pic-col">
+      <div class="panel num" data-ui role="img" aria-label="HoYoPlay over one connection: 6.5 MB/s with a per-connection balancer on one link, 16.5 MB/s with MultiLink VPN over Ethernet and 4G">
+        <div class="bars">
+          <div class="bar-row">
+            <p>Per-connection balancer <b>6.5 MB/s</b></p>
+            <div class="track"><i class="fill" style="width: 39%; background: var(--lane-a)"></i></div>
+          </div>
+          <div class="bar-row">
+            <p>MultiLink VPN <b>16.5 MB/s</b></p>
+            <div class="track fill" style="width: 100%"><i style="width: 24%; background: var(--lane-a)"></i><i style="width: 76%; background: var(--lane-b)"></i></div>
+          </div>
+          <div class="keys"><span><i class="key a"></i>Ethernet</span><span><i class="key b"></i>4G</span></div>
+        </div>
+        <button class="pause" type="button" aria-label="Pause the animation"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3. How it works: the dark section opens through a circle (iris-opens). -->
+<section class="how ground-inverse" id="how" data-moment="iris-opens">
+  <div class="wrap">
+    <h2>Packets split across links, rejoined on a server</h2>
+    <p class="lead">Every packet gets a number and takes the link that delivers it first. A server on Azure puts
+      them back in order and sends them out with one address.</p>
+    <div class="flow">
+      <svg viewBox="0 0 1000 300" role="img" aria-label="Packets 1, 3, 4 and 6 go over Ethernet, 2 and 5 over 4G, and the server sends 1 to 6 in order">
+        <rect x="10" y="110" width="150" height="80" rx="14" fill="none" stroke="#fbfbfd" stroke-width="1.5"/>
+        <text x="85" y="157" text-anchor="middle" font-size="22">Your PC</text>
+        <path id="lane-eth" d="M160 135 C 300 135, 330 60, 470 60 L 620 60 C 700 60, 720 140, 790 145" fill="none" stroke="#2f6fde" stroke-width="5" stroke-linecap="round"/>
+        <path id="lane-4g" d="M160 165 C 300 165, 330 240, 470 240 L 620 240 C 700 240, 720 160, 790 155" fill="none" stroke="#e8890c" stroke-width="5" stroke-linecap="round"/>
+        <text x="545" y="38" text-anchor="middle" font-size="18" style="fill:#8fb2f3">Ethernet: 1, 3, 4, 6</text>
+        <text x="545" y="282" text-anchor="middle" font-size="18" style="fill:#f3b560">4G: 2, 5</text>
+        <g>
+          <circle r="7" fill="#fbfbfd"><animateMotion dur="3.6s" begin="0s" repeatCount="indefinite"><mpath href="#lane-eth"/></animateMotion></circle>
+          <circle r="7" fill="#fbfbfd"><animateMotion dur="3.6s" begin="0.6s" repeatCount="indefinite"><mpath href="#lane-4g"/></animateMotion></circle>
+          <circle r="7" fill="#fbfbfd"><animateMotion dur="3.6s" begin="1.2s" repeatCount="indefinite"><mpath href="#lane-eth"/></animateMotion></circle>
+          <circle r="7" fill="#fbfbfd"><animateMotion dur="3.6s" begin="1.8s" repeatCount="indefinite"><mpath href="#lane-eth"/></animateMotion></circle>
+          <circle r="7" fill="#fbfbfd"><animateMotion dur="3.6s" begin="2.4s" repeatCount="indefinite"><mpath href="#lane-4g"/></animateMotion></circle>
+          <circle r="7" fill="#fbfbfd"><animateMotion dur="3.6s" begin="3.0s" repeatCount="indefinite"><mpath href="#lane-eth"/></animateMotion></circle>
+        </g>
+        <rect x="790" y="110" width="140" height="80" rx="14" fill="#fbfbfd"/>
+        <text x="860" y="146" text-anchor="middle" font-size="21" style="fill:#1d1d1f">Server</text>
+        <text x="860" y="172" text-anchor="middle" font-size="15" style="fill:#1d1d1f;font-family:var(--font-mono)">1 2 3 4 5 6</text>
+        <path d="M930 150 L 995 150" stroke="#fbfbfd" stroke-width="8"/>
+      </svg>
+      <button class="pause" type="button" aria-label="Pause the animation"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2"/></svg></button>
+    </div>
+  </div>
+</section>
+
+<!-- 4. The three programs. -->
+<section class="cards-sec" id="parts">
+  <div class="wrap">
+    <h2>Three MultiLink programs in Rust</h2>
+    <p class="lead">One workspace of about 7,000 lines, 5,000 of them code and the rest comments.</p>
+    <div class="cards">
+      <div class="card">
+        <div class="pic"><svg viewBox="0 0 220 120" role="img" aria-label="The PC sends over two links">
+          <rect x="6" y="38" width="70" height="44" rx="8" fill="none" stroke="#1d1d1f" stroke-width="1.5"/><text x="41" y="65" text-anchor="middle">PC</text>
+          <path d="M76 52 C 120 52, 130 24, 214 24" fill="none" stroke="#2f6fde" stroke-width="4"/>
+          <path d="M76 68 C 120 68, 130 96, 214 96" fill="none" stroke="#e8890c" stroke-width="4"/></svg></div>
+        <h3>Spreads the PC's traffic</h3>
+        <p>mlv-client captures all traffic in a virtual network card, numbers, encrypts and spreads it.</p>
+        <span class="tag">mlv-client · Linux and Windows</span>
+      </div>
+      <div class="card">
+        <div class="pic"><svg viewBox="0 0 220 120" role="img" aria-label="The server merges two links into one">
+          <path d="M6 24 C 90 24, 100 52, 140 52" fill="none" stroke="#2f6fde" stroke-width="4"/>
+          <path d="M6 96 C 90 96, 100 68, 140 68" fill="none" stroke="#e8890c" stroke-width="4"/>
+          <rect x="140" y="38" width="74" height="44" rx="8" fill="#1d1d1f"/><text x="177" y="65" text-anchor="middle" style="fill:#fbfbfd">server</text></svg></div>
+        <h3>Reorders and sends out</h3>
+        <p>mlv-server checks, decrypts and reorders the packets, then sends them out through NAT.</p>
+        <span class="tag">mlv-server · Azure VM, Italy North</span>
+      </div>
+      <div class="card">
+        <div class="pic"><svg viewBox="0 0 220 120" role="img" aria-label="The shared library's parts">
+          <rect x="10" y="10" width="200" height="28" rx="6" fill="#1d1d1f"/><text x="110" y="29" text-anchor="middle" style="fill:#fbfbfd">header · encryption</text>
+          <rect x="10" y="46" width="200" height="28" rx="6" fill="none" stroke="#1d1d1f" stroke-width="1.5"/><text x="110" y="65" text-anchor="middle">scheduler · reorder</text>
+          <rect x="10" y="82" width="200" height="28" rx="6" fill="none" stroke="#1d1d1f" stroke-width="1.5"/><text x="110" y="101" text-anchor="middle">pairing codes</text></svg></div>
+        <h3>Shares the protocol</h3>
+        <p>mlv-proto holds the header, encryption, scheduler, reorder buffer and pairing codes.</p>
+        <span class="tag">mlv-proto · used by both</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5. The header and the encryption. -->
+<section class="ground-surface" id="protocol">
+  <div class="wrap grid split">
+    <div class="text-col">
+      <h2>A 20-byte header on every packet</h2>
+      <ul class="facts">
+        <li><b>1280</b><span>bytes on the wire for a full packet, so nothing is split on any path.</span></li>
+        <li><b>Noise IK</b><span>handshake, the WireGuard pattern; ChaCha20-Poly1305 on every packet, new keys every hour.</span></li>
+        <li><b>92</b><span>characters in a pairing code. It works once and expires after 10 minutes.</span></li>
+      </ul>
+    </div>
+    <div class="pic-col">
+      <div class="panel" data-ui role="img" aria-label="Header layout: type, flags and link on the first row, then session, sequence number and send time; type, session and sequence number are protected by the encryption">
+        <div class="fields">
+          <div class="f-sealed w1">type <span>1</span></div>
+          <div class="f-copy w1">flags <span>1</span></div>
+          <div class="f-copy w2">link <span>2</span></div>
+          <div class="f-sealed w4">session <span>4 bytes</span></div>
+          <div class="f-sealed w4 tall">sequence number <span>8 bytes</span></div>
+          <div class="f-copy w4">send time <span>4 bytes</span></div>
+        </div>
+        <div class="legend"><span><i style="background: var(--p-ink)"></i>protected by encryption</span><span><i style="background: var(--p-surface); border: 1px solid var(--line)"></i>changes per copy</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6. The scheduler. -->
+<section id="scheduler">
+  <div class="wrap grid split">
+    <div class="text-col">
+      <h2>Each packet takes the faster link</h2>
+      <p class="lead">Arrival time on a link is half its round trip plus its queue divided by its speed. The fast link
+        fills first; the slow one gets traffic once it would deliver sooner.</p>
+    </div>
+    <div class="pic-col">
+      <div class="panel" data-ui role="img" aria-label="Wi-Fi would deliver in 30 ms and 4G in 38 ms, so the packet goes on Wi-Fi">
+        <div class="lane"><span>Wi-Fi</span><div class="track"><i class="seg" style="width: 40%; background: var(--lane-a); opacity: .4"></i><i class="seg" style="width: 40%; background: var(--lane-a)"></i></div><span class="t num">30 ms <span class="chosen">✓</span></span></div>
+        <div class="lane"><span>4G</span><div class="track"><i class="seg" style="width: 79%; background: var(--lane-b); opacity: .4"></i><i class="seg" style="width: 21%; background: var(--lane-b)"></i></div><span class="t num">38 ms</span></div>
+        <div class="legend"><span><i class="light" style="background: var(--p-ink)"></i>half the round trip</span><span><i style="background: var(--p-ink)"></i>waiting in the queue</span></div>
+        <button class="pause" type="button" aria-label="Pause the animation"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 7. Losses, failures and real speeds. -->
+<section class="cards-sec ground-surface" id="recovery">
+  <div class="wrap">
+    <h2>MultiLink recovers lost packets and links</h2>
+    <div class="cards">
+      <div class="card">
+        <div class="pic"><svg viewBox="0 0 220 120" role="img" aria-label="Packet 3 is missing, asked for again and re-sent">
+          <g font-size="15"><rect x="8" y="40" width="36" height="36" rx="6" fill="#1d1d1f"/><text x="26" y="63" text-anchor="middle" style="fill:#fbfbfd">1</text>
+          <rect x="52" y="40" width="36" height="36" rx="6" fill="#1d1d1f"/><text x="70" y="63" text-anchor="middle" style="fill:#fbfbfd">2</text>
+          <rect x="96" y="40" width="36" height="36" rx="6" fill="none" stroke="#1d1d1f" stroke-dasharray="4 3"/><text x="114" y="63" text-anchor="middle">3</text>
+          <rect x="140" y="40" width="36" height="36" rx="6" fill="#1d1d1f"/><text x="158" y="63" text-anchor="middle" style="fill:#fbfbfd">4</text>
+          <path d="M114 106 C 114 90, 114 86, 114 80" stroke="#e8890c" stroke-width="3" fill="none"/><path d="M108 86 114 78 120 86" stroke="#e8890c" stroke-width="3" fill="none"/></g></svg></div>
+        <span class="big num">100 ms</span>
+        <h3>Asks again for a lost packet</h3>
+        <p>The same encrypted bytes are re-sent, on another link if needed; after 100 ms the tunnel moves on.</p>
+      </div>
+      <div class="card">
+        <div class="pic"><svg viewBox="0 0 220 120" role="img" aria-label="The 4G link goes silent and the traffic stays on Ethernet">
+          <path d="M8 40 L 212 40" stroke="#2f6fde" stroke-width="5"/>
+          <path d="M8 80 L 90 80" stroke="#e8890c" stroke-width="5"/><path d="M130 80 L 212 80" stroke="#e8890c" stroke-width="5" opacity=".25"/>
+          <path d="M100 70 120 90 M120 70 100 90" stroke="#1d1d1f" stroke-width="3"/></svg></div>
+        <span class="big num">750 ms</span>
+        <h3>Drops a silent link</h3>
+        <p>Probes run every 100 ms; a phone unplugged and plugged back in re-opens its link by itself.</p>
+      </div>
+      <div class="card">
+        <div class="pic"><svg viewBox="0 0 220 120" role="img" aria-label="Re-sent copies fell from 23% to 8% of the traffic">
+          <rect x="40" y="18" width="50" height="92" rx="6" fill="#e8890c" opacity=".3"/><rect x="40" y="18" width="50" height="21" rx="6" fill="#e8890c"/>
+          <rect x="130" y="18" width="50" height="92" rx="6" fill="#e8890c" opacity=".3"/><rect x="130" y="18" width="50" height="8" rx="4" fill="#e8890c"/></svg></div>
+        <span class="big num">23% → 8%</span>
+        <h3>Learns each link's real speed</h3>
+        <p>Traffic wasted on re-sent copies over real 4G, once the PC reports what each link delivered.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 8. Setup in four commands. -->
+<section id="setup">
+  <div class="wrap grid split">
+    <div class="text-col">
+      <h2>MultiLink setup in four commands</h2>
+      <p class="lead">Static programs and no configuration file to edit. The <span class="mono">up</span> command finds
+        your connections itself and puts the normal routes back on Ctrl+C.</p>
+    </div>
+    <div class="pic-col">
+      <div class="term" data-ui role="img" aria-label="Setup: on the server, sudo ./mlv-server install, then sudo mlv-server pair prints a code; on the PC, mlv-client pair with the code, then mlv-client up">
+        <div class="term__bar"><i></i><i></i><i></i></div>
+        <ol id="term">
+          <li><span class="who">server $ </span>sudo ./mlv-server install</li>
+          <li><span class="who">server $ </span>sudo mlv-server pair</li>
+          <li class="out">mlv1-… one-time code</li>
+          <li><span class="who">pc $ </span>mlv-client pair &lt;code&gt;</li>
+          <li><span class="who">pc $ </span>mlv-client up</li>
+          <li class="out">dashboard at localhost:8099</li>
+        </ol>
+        <button class="pause" type="button" aria-label="Pause the animation"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 8b. The video tutorial. The video lives on the public site (GitHub Pages), next to the page,
+     so the copy of this page served by the client loads it from there too (it needs the Internet).
+     preload="none": nothing is downloaded until the visitor presses play. -->
+<section class="tutorial ground-inverse" id="tutorial">
+  <div class="wrap">
+    <h2>MultiLink VPN tutorial in 3 minutes</h2>
+    <p class="lead">A screen recording of MultiLink VPN at work on the Windows PC.</p>
+    <div class="player">
+      <video controls preload="none" playsinline
+        poster="https://kuftatv.github.io/multilink-vpn-site/tutorial.jpg"
+        aria-label="MultiLink VPN tutorial, 3 minutes">
+        <source src="https://kuftatv.github.io/multilink-vpn-site/tutorial.mp4" type="video/mp4">
+      </video>
+    </div>
+  </div>
+</section>
+
+<!-- 9. How it was built. -->
+<section class="ground-surface" id="built">
+  <div class="wrap grid split">
+    <div class="text-col">
+      <h2>Ten MultiLink milestones in three weeks</h2>
+      <p class="lead">Each one ended with a working program, 26 automatic sandbox checks and a real test. The client
+        also runs on Windows as one .exe with the Wintun driver inside.</p>
+    </div>
+    <div class="pic-col">
+      <div class="panel" data-ui role="img" aria-label="Milestones: start 7 November, M1 tunnel 20 November, M3 async 26 November, M4 to M6 28 November, M7 to M10 29 November">
+        <ol class="steps">
+          <li><b>7 Nov</b><span>Start</span></li>
+          <li><b>20 Nov</b><span>M1 tunnel<small>a plain UDP tunnel</small></span></li>
+          <li><b>26 Nov</b><span>M3 async<small>rewritten with tokio</small></span></li>
+          <li><b>28 Nov</b><span>M4 to M6<small>several links, encryption, failover</small></span></li>
+          <li><b>29 Nov</b><span>M7 to M10<small>setup, dashboard, Windows</small></span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 10. Results: the figure (liquid-type) and the measured table. -->
+<section class="results" id="results">
+  <div class="wrap">
+    <h2>Results on one download</h2>
+    <p class="figure num" data-moment="liquid-type">157.5 Mbit/s</p>
+    <p class="figure-sub">Windows PC, Ethernet and 4G together, through Azure in Italy.</p>
+    <table class="num">
+      <thead><tr><th>Single download, Mbit/s</th><th class="r"><i class="key a"></i>Ethernet or Wi-Fi alone</th><th class="r"><i class="key b"></i>4G alone</th><th class="r"><i class="key t"></i>Both</th></tr></thead>
+      <tbody>
+        <tr><td>Linux PC, Wi-Fi and 4G</td><td class="r">39.7</td><td class="r">71.8</td><td class="r"><b>88.6</b></td></tr>
+        <tr><td>Windows PC, Ethernet and 4G</td><td class="r">37.8</td><td class="r">147.4</td><td class="r"><b>157.5</b></td></tr>
+        <tr><td>Sandbox, 50 and 20 Mbit/s links</td><td class="r">39.5</td><td class="r">17.5</td><td class="r"><b>53.3</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+</main>
+
+<footer class="closing ground-surface" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta">
+      <div class="close-row">
+        <div><h2 id="close-h"><span class="only-local">The MultiLink dashboard runs on this PC</span><span class="only-web">Get MultiLink VPN from GitHub</span></h2>
+          <p>Next for the project: a kill switch, several devices per server and more tuning for jumpy 4G.</p></div>
+        <a class="btn btn--main js-dashboard only-local" href="/">Open the dashboard
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6h8.5M6.5 2.5 10 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+        <div class="actions only-web" style="margin-top:0">
+          <a class="btn btn--alt" href="http://localhost:8099/">Open the dashboard</a>
+          <a class="btn btn--main" href="https://github.com/KUFTATV/multilink-vpn-site/releases/latest">Download from GitHub
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v7.5M2.5 5.5 6 9l3.5-3.5M1.5 11h9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+        </div>
+      </div>
+      <p class="close-word" aria-hidden="true"><svg viewBox="0 0 18 22"><rect x="2" width="3" height="12" fill="#2f6fde"/><rect x="9" width="3" height="12" fill="#e8890c"/><rect x="4" y="13" width="6" height="9" fill="#1d1d1f"/></svg>MultiLink</p>
+    </div>
+    <div class="closing__links">
+    <div class="cols">
+      <div>
+        <h3>MultiLink VPN</h3>
+        <p>Youssef Sabri, 2nd year CS1, ISI (University of Tunis El Manar). Information Systems Design,
+          instructor Zakia Zouaighia, 2026/2027.</p>
+      </div>
+      <div>
+        <h3>Project</h3>
+        <ul><li><a href="#how">How it works</a></li><li><a href="#protocol">Protocol</a></li></ul>
+      </div>
+      <div>
+        <h3>Measured</h3>
+        <ul><li><a href="#problem">One connection</a></li><li><a href="#results">Results</a></li></ul>
+      </div>
+      <div>
+        <h3>Get it</h3>
+        <ul><li><a href="#setup">Setup</a></li><li><a href="https://github.com/KUFTATV/multilink-vpn-site/releases/latest">Download</a></li></ul>
+      </div>
+    </div>
+    <p class="legal"><span>MultiLink VPN, 2026</span><span class="only-local">Served by mlv-client on this PC only</span><span class="only-web">Milestones: <a href="#built">ten in three weeks</a></span></p>
+    </div>
+  </div>
+</footer>
+
+<script>
+"use strict";
+// Motion off? Set by the little script in <head> and by the Motion switch below.
+const reduced = () => document.documentElement.classList.contains("calm");
+const coarse = () => matchMedia("(pointer: coarse)").matches;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+// Opened as a file rather than from the client: the dashboard is at the client's usual address.
+if (location.protocol === "file:") {
+  document.querySelectorAll(".js-dashboard").forEach((a) => (a.href = "http://localhost:8099/"));
+}
+
+// Phone menu: a full-screen list; the button says whether it is open.
+const nav = document.getElementById("nav"), menuBtn = document.getElementById("menu-btn");
+const setMenu = (open) => {
+  menuBtn.setAttribute("aria-expanded", String(open));
+  menuBtn.setAttribute("aria-label", open ? "Close the menu" : "Open the menu");
+  nav.classList.toggle("is-open", open);
+};
+menuBtn.addEventListener("click", () => setMenu(menuBtn.getAttribute("aria-expanded") !== "true"));
+document.querySelectorAll("#nav-links a").forEach((a) => a.addEventListener("click", () => setMenu(false)));
+
+// The nav marks the section on screen (the one crossing the middle of the screen).
+const navLinks = [...document.querySelectorAll("#nav-links a")];
+const markCurrent = () => {
+  const mid = innerHeight / 2;
+  let current = null;
+  document.querySelectorAll("main > section[id]").forEach((s) => {
+    const r = s.getBoundingClientRect();
+    if (r.top <= mid && r.bottom > mid) current = s.id;
+  });
+  navLinks.forEach((a) => (a.getAttribute("href") === "#" + current ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current")));
+};
+addEventListener("scroll", markCurrent, { passive: true });
+markCurrent();
+
+// Pause buttons: stop and restart the loop of the picture they sit in.
+const PAUSE = '<path d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2"/>';
+const PLAY = '<path d="M3 1.5 10.5 6 3 10.5z" fill="currentColor"/>';
+document.querySelectorAll(".pause").forEach((btn) => {
+  const box = btn.parentElement;
+  btn.addEventListener("click", () => {
+    const paused = !box.classList.contains("is-paused");
+    box.classList.toggle("is-paused", paused);
+    box.querySelectorAll("svg").forEach((s) => s.pauseAnimations && (paused ? s.pauseAnimations() : s.unpauseAnimations()));
+    btn.setAttribute("aria-label", paused ? "Play the animation" : "Pause the animation");
+    btn.querySelector("svg").innerHTML = paused ? PLAY : PAUSE;
+    if (box.classList.contains("term")) paused ? termStop() : termStart();
+  });
+});
+
+// Terminal: the setup commands type themselves in a loop of about 4 seconds, again from the
+// start when the pointer comes over it.
+const term = document.getElementById("term");
+const lines = [...term.children].map((li) => ({ li, html: li.innerHTML, text: li.textContent }));
+let termTimer = 0;
+function termStop() { clearTimeout(termTimer); lines.forEach((l) => { l.li.innerHTML = l.html; l.li.classList.remove("cur"); }); }
+function termStart() {
+  clearTimeout(termTimer);
+  if (reduced()) return termStop();
+  lines.forEach((l) => { l.li.textContent = ""; l.li.classList.remove("cur"); });
+  let i = 0, c = 0;
+  const step = () => {
+    if (i >= lines.length) { termTimer = setTimeout(termStart, 900); return; }
+    const l = lines[i], out = l.li.classList.contains("out");
+    l.li.classList.add("cur");
+    c = out ? l.text.length : c + 2;
+    l.li.textContent = l.text.slice(0, c);
+    if (c >= l.text.length) { l.li.innerHTML = l.html; l.li.classList.remove("cur"); i++; c = 0; termTimer = setTimeout(step, out ? 260 : 160); }
+    else termTimer = setTimeout(step, 22);
+  };
+  step();
+}
+termStart();
+const termBox = term.parentElement;
+termBox.addEventListener("mouseenter", () => { if (!termBox.classList.contains("is-paused")) termStart(); });
+
+// iris-opens: the dark section appears through a widening
+// circle as it scrolls in; each heading, line and picture fades in only once the circle holds
+// all of it, so no word is cut. Phones and reduced motion: no circle, everything as it is.
+function irisOpens(root) {
+  root.classList.add("mo-io");
+  root.setAttribute("data-moment-mounted", "");
+  if (innerWidth < 760) return;
+  const stage = document.createElement("div"); stage.className = "mo-io__stage"; stage.setAttribute("aria-hidden", "true");
+  const cover = document.createElement("div"); cover.className = "mo-io__cover";
+  const ring = document.createElement("div"); ring.className = "mo-io__ring";
+  stage.append(cover, ring); root.append(stage);
+  const blocks = [...root.querySelectorAll(".wrap > h2, .wrap > .lead, .flow")];
+  let done = null, raf = 0;
+  const update = () => {
+    raf = 0;
+    // Motion off: no circle (CSS hides it) and every block as it is.
+    if (reduced()) { blocks.forEach((b) => (b.style.opacity = "")); return; }
+    const r = root.getBoundingClientRect(), vh = innerHeight;
+    const u = clamp((vh * 0.98 - r.top) / (vh * 0.78));
+    const t = 1 - (1 - u) * (1 - u);
+    const sr = stage.getBoundingClientRect();
+    const v0 = Math.max(0, sr.top), v1 = Math.min(vh, sr.bottom);
+    const cx = sr.width * 0.5, cy = (v0 - sr.top) + Math.max(0, v1 - v0) * 0.5;
+    const R = Math.hypot(Math.max(cx, sr.width - cx), Math.max(cy, sr.height - cy)) + 2;
+    const rad = t * R;
+    root.style.setProperty("--mo-cx", cx.toFixed(1) + "px");
+    root.style.setProperty("--mo-cy", cy.toFixed(1) + "px");
+    root.style.setProperty("--mo-r", rad.toFixed(1) + "px");
+    const open = t >= 0.999;
+    if (open !== done) { done = open; root.classList.toggle("is-open", open); }
+    const Cx = sr.left + cx, Cy = sr.top + cy, soft = Math.max(48, R * 0.12);
+    blocks.forEach((b) => {
+      if (open) { b.style.opacity = ""; return; }
+      const br = b.getBoundingClientRect();
+      const d = Math.hypot(Math.max(Math.abs(br.left - Cx), Math.abs(br.right - Cx)), Math.max(Math.abs(br.top - Cy), Math.abs(br.bottom - Cy)));
+      b.style.opacity = smooth(0, 1, (rad - d) / soft).toFixed(3);
+    });
+  };
+  const ask = () => { if (!raf) raf = requestAnimationFrame(update); };
+  addEventListener("scroll", ask, { passive: true });
+  addEventListener("resize", ask);
+  addEventListener("motionchange", ask);
+  update();
+}
+
+// liquid-type: the results figure ripples like type seen
+// through water where the pointer crosses it, and settles back to crisp type within a second.
+function liquidType(type) {
+  type.setAttribute("data-moment-mounted", "");
+  if (coarse() || typeof SVGFEDisplacementMapElement === "undefined") return;
+  const ns = "http://www.w3.org/2000/svg", id = "mo-lt-1";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "0"); svg.setAttribute("height", "0"); svg.setAttribute("aria-hidden", "true");
+  svg.style.cssText = "position:absolute;pointer-events:none";
+  svg.innerHTML = `<filter id="${id}" x="-5%" y="-20%" width="110%" height="140%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.006 0.013" numOctaves="1" seed="7"/><feDisplacementMap in="SourceGraphic" scale="0" xChannelSelector="R" yChannelSelector="G"/></filter>`;
+  document.body.append(svg);
+  const turb = svg.querySelector("feTurbulence"), disp = svg.querySelector("feDisplacementMap");
+  let energy = 0, raf = 0, on = false, lastX = 0, lastY = 0, has = false, t0 = 0, px = 0.5;
+  const apply = () => {
+    const sc = Math.min(44, energy);
+    if (sc < 0.6) { if (on) { type.style.filter = ""; on = false; } return false; }
+    disp.setAttribute("scale", sc.toFixed(1));
+    turb.setAttribute("baseFrequency", `${(0.006 + (px - 0.5) * 0.002).toFixed(4)} ${(0.013 + Math.sin(t0 / 700) * 0.003).toFixed(4)}`);
+    if (!on) { type.style.filter = `url(#${id})`; on = true; }
+    return true;
+  };
+  const tick = (now) => { raf = 0; t0 = now; energy *= 0.93; if (apply()) raf = requestAnimationFrame(tick); else energy = 0; };
+  type.addEventListener("pointermove", (e) => {
+    if (reduced()) return;
+    const r = type.getBoundingClientRect();
+    px = clamp((e.clientX - r.left) / r.width);
+    if (has) energy = Math.min(44, energy + Math.min(9, Math.hypot(e.clientX - lastX, e.clientY - lastY) * 0.3) * 0.8);
+    lastX = e.clientX; lastY = e.clientY; has = true;
+    if (!raf) raf = requestAnimationFrame(tick);
+  }, { passive: true });
+  type.addEventListener("pointerleave", () => { has = false; });
+}
+
+document.querySelectorAll('[data-moment="iris-opens"]').forEach(irisOpens);
+document.querySelectorAll('[data-moment="liquid-type"]').forEach(liquidType);
+
+// SVG animations (the packets on the lanes) don't obey CSS: stop them by hand when motion is
+// off, or when their own pause button was pressed.
+function syncSvgs() {
+  document.querySelectorAll("svg").forEach((s) => {
+    if (!s.pauseAnimations) return;
+    const paused = reduced() || !!s.closest(".is-paused");
+    paused ? s.pauseAnimations() : s.unpauseAnimations();
+  });
+}
+syncSvgs();
+
+// The Motion switch: shows whether motion is on, and turns it on or off for this page. The
+// choice is remembered in this browser; until it is made, the system's setting decides.
+const motionBtn = document.getElementById("motion");
+const showMotion = () => motionBtn.setAttribute("aria-checked", String(!reduced()));
+showMotion();
+motionBtn.addEventListener("click", () => {
+  const on = reduced();
+  document.documentElement.classList.toggle("calm", !on);
+  try { localStorage.setItem("mlv-motion", on ? "on" : "off"); } catch (e) {}
+  showMotion();
+  syncSvgs();
+  on ? termStart() : termStop();
+  dispatchEvent(new Event("motionchange"));
+});
+</script>
+</body>
+</html>

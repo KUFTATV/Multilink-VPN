@@ -1,105 +1,262 @@
 <!doctype html>
 <!-- MultiLink VPN client dashboard (M9). Served by mlv-client itself (dashboard.rs) at
-     http://localhost:8099; everything is in this one file, nothing comes from the Internet.
-     Every second it asks /api/state for the live numbers; changes go to /api/set. -->
+     http://localhost:8099; the project's index page is next to it at /index.
+     Every second it asks /api/state for the live numbers; changes go to /api/set.
+     Same look as the index page: paper and ink, Familjen Grotesk + IBM Plex Mono (from Google
+     Fonts; without the Internet the system's fonts are used), panels with soft corners.
+     Colours: blue = Ethernet / Wi-Fi, amber = 4G, ink = the whole tunnel. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MultiLink VPN</title>
+<title>MultiLink VPN dashboard</title>
+<meta name="theme-color" content="#fbfbfd">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 22'%3E%3Crect x='2' width='3' height='12' fill='%232f6fde'/%3E%3Crect x='9' width='3' height='12' fill='%23e8890c'/%3E%3Crect x='4' y='13' width='6' height='9' fill='%231d1d1f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400..700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<!-- Motion: the same rule as the index page (the system's setting, or the Motion switch there). -->
+<script>(function(){var s=null;try{s=localStorage.getItem('mlv-motion')}catch(e){}if(s==='off'||(s!=='on'&&matchMedia('(prefers-reduced-motion: reduce)').matches))document.documentElement.classList.add('calm')})()</script>
 <style>
   :root {
-    --bg: #f6f7f9; --card: #ffffff; --text: #1c2026; --muted: #667080; --line: #dde1e7;
-    --accent: #2f6fde; --ok: #1f9d55; --warn: #c27c0e; --bad: #c8382f;
-    --c0: #2f6fde; --c1: #d9622b; --c2: #8a4fd1; --c3: #1f9d8a; --tun: #8a919c;
+    --bg: #fbfbfd; --surface: #f2f3f5; --card: #ffffff; --text: #1d1d1f; --muted: #4d4d52; --line: #dcdde1; --field: #f5f5f7;
+    --lane-a: #2f6fde;   /* Ethernet / Wi-Fi (same as the index page) */
+    --lane-b: #e8890c;   /* 4G */
+    --lane-c: #1f9d8a; --lane-d: #b0476b;   /* a third or fourth link, if there is one */
+    --tun: #1d1d1f;      /* the whole tunnel */
+    --ok: #17703c; --bad: #c8382f;
+    --font: "Familjen Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+    --r-md: 14px; --r-lg: 22px;
+    --ease: cubic-bezier(.22, .61, .36, 1);
+    --gut: clamp(16px, 4.4vw, 64px);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #14171c; --card: #1d2128; --text: #e6e9ee; --muted: #9aa3b0; --line: #303641;
-      --accent: #5b92f0; --ok: #3fbf73; --warn: #e0a23a; --bad: #e5655c;
-      --c0: #5b92f0; --c1: #f08a55; --c2: #a97de6; --c3: #41c2ad; --tun: #8a919c;
+      --bg: #111113; --surface: #1a1a1d; --card: #1d1d20; --text: #f5f5f7; --muted: #b4b4b8; --line: #303034; --field: #151517;
+      --lane-a: #5b92f0; --lane-b: #f0a035; --lane-c: #41c2ad; --lane-d: #e07a9c;
+      --tun: #f5f5f7; --ok: #3fbf73; --bad: #ef6b62;
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 1000px; margin: 0 auto; padding: 20px 16px 40px; }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 16px; }
-  h1 { font-size: 20px; margin: 0; }
-  .muted { color: var(--muted); font-size: 13px; }
-  .total { font-variant-numeric: tabular-nums; font-size: 14px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .name { font-weight: 600; display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
-  .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
-  .status { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; }
-  .s-on { color: var(--ok); } .s-off { color: var(--muted); }
-  .s-cap { color: var(--bad); } .s-wait { color: var(--warn); }
-  .speeds { display: flex; gap: 22px; margin: 12px 0 8px; font-variant-numeric: tabular-nums; }
-  .speeds b { font-size: 22px; font-weight: 600; }
-  .speeds span { display: block; font-size: 12px; color: var(--muted); }
-  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 6px 0 2px; }
-  .bar div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
-  .bar.full div { background: var(--bad); }
-  .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--lane-a); outline-offset: 3px; border-radius: 6px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .muted { color: var(--muted); }
+  .wrap { width: min(1200px, calc(100% - 2 * var(--gut))); margin: 0 auto; }
+
+  /* ---- Nav: the same bar as the index page ---- */
+  header.nav { position: sticky; top: 0; z-index: 10; height: 64px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: saturate(180%) blur(18px);
+    -webkit-backdrop-filter: saturate(180%) blur(18px); border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+  .nav .wrap { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 17px; margin: 0; white-space: nowrap; }
+  .mark { width: 16px; height: 20px; flex: none; }
+  .conn { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); padding: 6px 12px;
+    border-radius: 99px; background: var(--surface); min-width: 0; }
+  .conn span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .conn.up .dot { background: var(--ok); animation: breathe 2.4s ease-in-out infinite; }
+  .conn.down .dot { background: var(--bad); }
+  @keyframes breathe { 50% { opacity: .35; } }
+  .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 18px; border-radius: 99px; white-space: nowrap;
+    font: 500 14px/1 var(--font); text-decoration: none; border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+    transition: transform .25s var(--ease), border-color .25s var(--ease); }
+  .btn:hover { transform: translateY(-1px); border-color: var(--text); }
+  .btn:active { transform: scale(.97); }
+  .btn svg { width: 12px; height: 12px; transition: transform .25s var(--ease); }
+  .btn:hover svg { transform: translateX(3px); }
+
+  /* ---- The whole tunnel: the main figures ---- */
+  main { padding: 48px 0 72px; }
+  .hero { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px 48px; margin-bottom: 40px; }
+  .eyebrow { font: 500 13px/1.2 var(--mono); color: var(--muted); margin: 0 0 14px; }
+  .figures { display: flex; gap: 56px; }
+  .figure b { display: block; font: 400 clamp(56px, 8vw, 96px)/.95 var(--font); letter-spacing: -0.045em; }
+  .figure span { display: block; margin-top: 10px; font-size: 15px; color: var(--muted); }
+  .split { display: flex; flex-direction: column; gap: 10px; min-width: min(100%, 360px); }
+  .split p { margin: 0; display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); }
+  .split p b { color: var(--text); font-weight: 500; }
+  .splitbar { height: 10px; border-radius: 99px; background: var(--surface); display: flex; overflow: hidden; }
+  .splitbar i { height: 100%; transition: width .6s var(--ease); }
+
+  /* ---- Link cards ---- */
+  .links { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; }
+  .link { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 24px; position: relative; overflow: hidden;
+    transition: opacity .3s var(--ease); }
+  .link::before { content: ""; position: absolute; inset: 0 0 auto; height: 4px; background: var(--lane); }
+  .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .name { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; line-height: 1.2; }
+  .kind { display: flex; align-items: center; gap: 6px; font: 500 12px/1 var(--mono); color: var(--muted); margin-top: 6px; }
+  .kind i { width: 8px; height: 8px; border-radius: 2px; background: var(--lane); }
+  .ctl { display: flex; align-items: center; gap: 12px; flex: none; }
+  .status { font-size: 12px; font-weight: 500; padding: 3px 10px; border-radius: 99px; white-space: nowrap; }
+  .s-on { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .s-off { color: var(--muted); background: var(--surface); }
+  .s-cap { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+  .s-wait { color: var(--bad); background: none; border: 1px dashed currentColor; }
+  .link.is-off .speeds b { color: var(--muted); }
+
+  .speeds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 28px 0 24px; }
+  .speeds b { display: block; font: 400 40px/1 var(--font); letter-spacing: -0.03em; }
+  .speeds span { display: block; margin-top: 6px; font-size: 13px; color: var(--muted); }
+
+  .usage p { margin: 0; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; color: var(--muted); }
+  .usage p b { color: var(--text); font-weight: 500; }
+  .meter { height: 8px; border-radius: 99px; background: var(--surface); overflow: hidden; margin-top: 10px; }
+  .meter div { height: 100%; width: 0; background: var(--lane); border-radius: 99px; transition: width .5s var(--ease); }
+  .meter.full div { background: var(--bad); }
+  .linkbtn { font: inherit; font-size: 13px; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 8px 0;
+    text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--muted) 45%, transparent); }
+  .linkbtn:hover { color: var(--text); text-decoration-color: currentColor; }
+
+  .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
   label { font-size: 12px; color: var(--muted); display: block; }
-  input[type=number] { width: 100%; margin-top: 3px; padding: 5px 6px; border-radius: 6px;
-         border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
-  button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
-         border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  input[type=number] { width: 100%; margin-top: 6px; padding: 9px 12px; border-radius: 10px; border: 1px solid transparent;
+    background: var(--field); color: var(--text); font: 500 15px/1.2 var(--font); transition: border-color .2s var(--ease), background .2s var(--ease); }
+  input[type=number]:hover { border-color: var(--line); }
+  input[type=number]:focus { outline: none; border-color: var(--lane-a); background: var(--card); }
+  input::placeholder { color: var(--muted); opacity: .75; font-weight: 400; }
+
   /* On/off switch: a checkbox drawn as a sliding switch. */
-  .switch { position: relative; width: 40px; height: 22px; flex: none; }
-  .switch input { opacity: 0; width: 0; height: 0; }
-  .switch span { position: absolute; inset: 0; border-radius: 99px; background: var(--line);
-         cursor: pointer; transition: background .2s; }
-  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
-         border-radius: 50%; background: #fff; transition: transform .2s; }
+  .switch { position: relative; width: 44px; height: 26px; flex: none; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .switch span { position: absolute; inset: 0; border-radius: 99px; background: var(--line); pointer-events: none; transition: background .2s var(--ease); }
+  .switch span::before { content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform .25s var(--ease); }
   .switch input:checked + span { background: var(--ok); }
   .switch input:checked + span::before { transform: translateX(18px); }
-  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; }
-  canvas { width: 100%; height: 170px; display: block; }
-  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
-  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
-  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; }
-  .row input { width: 70px; }
-  #msg { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .switch input:focus-visible + span { outline: 2px solid var(--lane-a); outline-offset: 2px; }
+
+  /* ---- Chart: one panel, download or upload ---- */
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 24px; margin-top: 20px; }
+  .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 99px; background: var(--surface); }
+  .seg button { font: 500 13px/1 var(--font); border: 0; background: none; color: var(--muted); padding: 9px 16px; border-radius: 99px; cursor: pointer;
+    transition: background .2s var(--ease), color .2s var(--ease); }
+  .seg button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+  canvas { width: 100%; height: 240px; display: block; margin-top: 16px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); margin-top: 12px; }
+  .legend i { display: inline-block; width: 16px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 8px; border-radius: 2px; }
+  .legend i.dash { border-top-style: dashed; border-top-width: 2px; }
+
+  .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+  .settings label { font-size: 15px; color: var(--text); }
+  .settings input { width: 80px; margin: 0; }
+
+  /* The client stopped answering: keep the last numbers, but show that they are old. */
+  body.stale .links, body.stale .panel.chart, body.stale .hero { opacity: .4; }
+
+  /* Messages from the client (a refused change...): always in view. */
+  #msg { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100% - 32px); z-index: 20;
+    background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 99px; font-size: 14px; box-shadow: 0 8px 30px rgba(0, 0, 0, .2); }
+  #msg::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-right: 10px; }
+  #msg:empty { display: none; }
+
+  @media (max-width: 640px) {
+    main { padding-top: 28px; }
+    .conn { display: none; }
+    .figures { gap: 32px; }
+    .links { grid-template-columns: 1fr; }
+    .speeds b { font-size: 32px; }
+    .fields { grid-template-columns: 1fr 1fr; }
+    canvas { height: 200px; }
+  }
+
+  .calm *, .calm *::before, .calm *::after { animation: none !important; transition: none !important; }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>MultiLink VPN</h1>
-    <span class="muted" id="conn">connecting...</span>
-    <span class="total" id="total"></span>
-  </header>
-  <div class="grid" id="links"></div>
-  <div class="charts">
-    <div class="card"><div class="top"><b>Download</b><span class="muted">last 2 minutes, Mbit/s</span></div>
-      <canvas id="chart-rx"></canvas><div class="legend" id="legend-rx"></div></div>
-    <div class="card"><div class="top"><b>Upload</b><span class="muted">last 2 minutes, Mbit/s</span></div>
-      <canvas id="chart-tx"></canvas><div class="legend" id="legend-tx"></div></div>
+<header class="nav">
+  <div class="wrap">
+    <p class="brand">
+      <svg class="mark" viewBox="0 0 18 22" aria-hidden="true">
+        <rect x="2" width="3" height="12" fill="#2f6fde"/><rect x="9" width="3" height="12" fill="#e8890c"/>
+        <rect x="4" y="13" width="6" height="9" fill="currentColor"/>
+      </svg>
+      MultiLink VPN
+    </p>
+    <div class="conn" id="conn" role="status"><span class="dot"></span><span id="conn-text">connecting&hellip;</span></div>
+    <a class="btn" href="/index">Project page
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6h8.5M6.5 2.5 10 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
   </div>
-  <div class="row card">
-    <label for="reset-day" style="font-size:14px;color:var(--text)">Data counters start again on day</label>
+</header>
+
+<main class="wrap">
+  <section class="hero" aria-label="Whole tunnel">
+    <div>
+      <p class="eyebrow">Whole tunnel, right now</p>
+      <div class="figures num">
+        <div class="figure"><b id="tun-rx">&ndash;</b><span>Mbit/s down</span></div>
+        <div class="figure"><b id="tun-tx">&ndash;</b><span>Mbit/s up</span></div>
+      </div>
+    </div>
+    <!-- How the download is shared between the links at this moment. -->
+    <div class="split" id="split" aria-label="Share of the download per link">
+      <div class="splitbar" id="splitbar"></div>
+      <div id="splitkeys"></div>
+    </div>
+  </section>
+
+  <div class="links" id="links"></div>
+
+  <section class="panel chart" aria-labelledby="chart-h">
+    <div class="panel-head">
+      <h2 id="chart-h">Last 2 minutes <span class="muted" style="font-weight:400">· Mbit/s</span></h2>
+      <div class="seg" role="group" aria-label="Which direction">
+        <button type="button" data-dir="rx" aria-pressed="true">Download</button>
+        <button type="button" data-dir="tx" aria-pressed="false">Upload</button>
+      </div>
+    </div>
+    <canvas id="chart" role="img" aria-label="Speed of each link and of the whole tunnel over the last 2 minutes"></canvas>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <section class="panel settings">
+    <label for="reset-day">Monthly data counters start again on day</label>
     <input type="number" id="reset-day" min="1" max="28">
     <span class="muted" id="period"></span>
-  </div>
-  <div id="msg"></div>
+  </section>
 </main>
+<div id="msg" role="alert"></div>
+
 <script>
 "use strict";
-const COLORS = ["--c0", "--c1", "--c2", "--c3"];
 const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const linkColor = (i) => color(COLORS[i % COLORS.length]);
+const el = (id) => document.getElementById(id);
 let built = "";   // the list of cards the link tiles were built for
 let last = null;  // the latest state from the client
+let lanes = [];   // per link: { v: CSS variable, label }
+let dir = "rx";   // the chart shows download (rx) or upload (tx)
 
 // Sizes: Mbit/s with one decimal, data in MB or GB.
 const speed = (m) => (m >= 100 ? m.toFixed(0) : m.toFixed(1));
 const data = (mb) => (mb >= 1000 ? (mb / 1000).toFixed(2) + " GB" : mb.toFixed(1) + " MB");
-const el = (id) => document.getElementById(id);
+
+// Which colour each link gets, from its card's name: blue for Ethernet / Wi-Fi, amber for 4G
+// (a phone, by USB or as a modem). On Windows a tethered phone is often just "Ethernet 2": if no
+// name looks like 4G, the last of two or more links is taken to be the phone.
+const MOBILE = /wwan|usb|rndis|enx|ppp|mobile|cellular|lte|4g|5g|phone|tether|android|iphone|modem/i;
+function laneOf(links) {
+  const mobile = links.map((l) => MOBILE.test(l.card));
+  if (links.length > 1 && !mobile.some(Boolean)) mobile[links.length - 1] = true;
+  let fixed = 0, phones = 0;
+  return links.map((l, i) => {
+    if (mobile[i]) return { v: phones++ === 0 ? "--lane-b" : "--lane-d", label: "4G" };
+    const label = /wi-?fi|wlan|^wl/i.test(l.card) ? "Wi-Fi" : "Ethernet";
+    return { v: fixed++ === 0 ? "--lane-a" : "--lane-c", label };
+  });
+}
+
+// Shows a message from the client for a few seconds.
+let msgTimer = 0;
+function say(text) {
+  el("msg").textContent = text;
+  clearTimeout(msgTimer);
+  if (text) msgTimer = setTimeout(() => (el("msg").textContent = ""), 6000);
+}
 
 // Sends one change to the client; it answers with the new state (or what was wrong).
 async function set(params) {
@@ -108,47 +265,55 @@ async function set(params) {
     // The X-MLV header proves the request comes from this page (dashboard.rs checks it).
     const r = await fetch("/api/set?" + query, { method: "POST", headers: { "X-MLV": "1" } });
     const text = await r.text();
-    if (!r.ok) { el("msg").textContent = text; refresh(); return; }
-    el("msg").textContent = "";
+    if (!r.ok) { say(text); refresh(); return; }
+    say("");
     show(JSON.parse(text));
-  } catch (e) { el("msg").textContent = "the client is not answering"; }
+  } catch (e) { say("The client is not answering."); }
 }
 
-// Builds one tile per link (once, so that typing in a field isn't disturbed by updates).
+// Builds one card per link (once, so that typing in a field isn't disturbed by updates).
 function build(links) {
+  lanes = laneOf(links);
   const box = el("links");
   box.innerHTML = "";
   links.forEach((l, i) => {
-    const c = document.createElement("div");
-    c.className = "card";
+    const c = document.createElement("section");
+    c.className = "link";
+    c.style.setProperty("--lane", `var(${lanes[i].v})`);
     c.innerHTML = `
       <div class="top">
-        <div class="name"><span class="swatch" style="background:${linkColor(i)}"></span><span class="card-name"></span></div>
-        <div class="top" style="gap:10px"><span class="status"></span>
-          <label class="switch" title="use this link"><input type="checkbox" class="on"><span></span></label></div>
+        <div><div class="name"></div><div class="kind"><i></i><span></span></div></div>
+        <div class="ctl"><span class="status"></span>
+          <span class="switch"><input type="checkbox" class="on"><span></span></span></div>
       </div>
-      <div class="speeds">
+      <div class="speeds num">
         <div><b class="rx">0</b><span>Mbit/s down</span></div>
         <div><b class="tx">0</b><span>Mbit/s up</span></div>
-        <div><b class="rtt">-</b><span>ms round trip</span></div>
+        <div><b class="rtt">&ndash;</b><span>ms round trip</span></div>
       </div>
-      <div class="top"><span class="used muted"></span><button class="reset">Reset counter</button></div>
-      <div class="bar"><div></div></div>
+      <div class="usage">
+        <p><span class="used num"></span><button class="linkbtn reset" type="button">Reset counter</button></p>
+        <div class="meter"><div></div></div>
+      </div>
       <div class="fields">
         <label>Down limit, Mbit/s<input type="number" class="f-down" min="0" step="any"></label>
         <label>Up limit, Mbit/s<input type="number" class="f-up" min="0" step="any"></label>
         <label>Monthly cap, MB<input type="number" class="f-cap" min="0" step="1"></label>
       </div>`;
-    c.querySelector(".card-name").textContent = l.card;
-    c.querySelector(".on").addEventListener("change", (e) =>
-      set({ card: l.card, enabled: e.target.checked ? "1" : "0" }));
+    c.querySelector(".name").textContent = l.card;
+    // The kind under the name ("4G", "Wi-Fi"), unless the name already says it.
+    c.querySelector(".kind span").textContent = lanes[i].label;
+    c.querySelector(".kind").hidden = l.card.toLowerCase() === lanes[i].label.toLowerCase();
+    c.setAttribute("aria-label", `${l.card} (${lanes[i].label})`);
+    const on = c.querySelector(".on");
+    on.setAttribute("aria-label", `Use ${l.card}`);
+    on.addEventListener("change", (e) => set({ card: l.card, enabled: e.target.checked ? "1" : "0" }));
     c.querySelector(".reset").addEventListener("click", () => {
       if (confirm(`Set the data used on ${l.card} back to 0?`)) set({ card: l.card, reset_usage: "1" });
     });
     // A field is sent when it is left or Enter is pressed; empty or 0 = no limit.
     for (const [cls, key] of [["f-down", "down"], ["f-up", "up"], ["f-cap", "cap_mb"]]) {
-      c.querySelector("." + cls).addEventListener("change", (e) =>
-        set({ card: l.card, [key]: e.target.value }));
+      c.querySelector("." + cls).addEventListener("change", (e) => set({ card: l.card, [key]: e.target.value }));
     }
     box.appendChild(c);
   });
@@ -159,15 +324,37 @@ function fill(input, value) {
   if (document.activeElement !== input) input.value = value ?? "";
 }
 
+// "wlan0 (Wi-Fi)", but just "Ethernet" when the card's name already says it.
+const tag = (card, i) => (card.toLowerCase() === lanes[i].label.toLowerCase() ? card : `${card} (${lanes[i].label})`);
+
 function show(s) {
   last = s;
+  document.body.classList.remove("stale");
   const names = s.links.map((l) => l.card).join(",");
   if (names !== built) { build(s.links); built = names; }
-  el("conn").textContent = s.session ? `connected to ${s.server}, session ${s.session}` : `reconnecting to ${s.server}...`;
+  el("conn").className = "conn " + (s.session ? "up" : "");
+  el("conn-text").textContent = s.session ? `Connected to ${s.server}` : `Reconnecting to ${s.server}…`;
+  el("conn").title = s.session ? `session ${s.session}` : "";
   const h = s.history[s.history.length - 1];
-  el("total").textContent = h ? `tunnel: ${speed(h.tun_rx)} down / ${speed(h.tun_tx)} up Mbit/s` : "";
+  el("tun-rx").textContent = h ? speed(h.tun_rx) : "–";
+  el("tun-tx").textContent = h ? speed(h.tun_tx) : "–";
   fill(el("reset-day"), s.reset_day);
-  el("period").textContent = `this period started ${s.period}`;
+  el("period").textContent = `This period started ${s.period}.`;
+
+  // The download shared between the links (their part of what they received just now).
+  const total = h ? h.rx.reduce((a, b) => a + b, 0) : 0;
+  el("splitbar").innerHTML = s.links.map((l, i) =>
+    `<i style="width:${total > 0 ? ((h.rx[i] / total) * 100).toFixed(1) : 0}%;background:var(${lanes[i].v})"></i>`).join("");
+  el("splitkeys").innerHTML = "";
+  const keys = document.createElement("p");
+  s.links.forEach((l, i) => {
+    const k = document.createElement("span");
+    const b = document.createElement("b");
+    b.textContent = total > 0 ? Math.round((h.rx[i] / total) * 100) + "%" : "–";
+    k.append(tag(l.card, i) + " ", b);
+    keys.append(k);
+  });
+  el("splitkeys").append(keys);
 
   const tiles = el("links").children;
   s.links.forEach((l, i) => {
@@ -175,37 +362,41 @@ function show(s) {
     const st = t.querySelector(".status");
     st.textContent = l.status;
     st.className = "status " + ({ on: "s-on", off: "s-off", "cap reached": "s-cap" }[l.status] || "s-wait");
+    t.classList.toggle("is-off", l.status !== "on");
     t.querySelector(".on").checked = l.enabled;
     t.querySelector(".rx").textContent = h ? speed(h.rx[i]) : "0";
     t.querySelector(".tx").textContent = h ? speed(h.tx[i]) : "0";
-    t.querySelector(".rtt").textContent = l.rtt_ms > 0 ? l.rtt_ms.toFixed(0) : "-";
-    t.querySelector(".used").textContent = l.cap_mb
-      ? `${data(l.used_mb)} of ${data(l.cap_mb)} this month`
-      : `${data(l.used_mb)} used this month (no cap)`;
+    t.querySelector(".rtt").textContent = l.rtt_ms > 0 ? l.rtt_ms.toFixed(0) : "–";
+    const used = t.querySelector(".used");
+    used.textContent = "";
+    const b = document.createElement("b");
+    b.textContent = data(l.used_mb);
+    used.append(b, l.cap_mb ? ` of ${data(l.cap_mb)} this month` : " used this month, no cap");
     const share = l.cap_mb ? Math.min(1, l.used_mb / l.cap_mb) : 0;
-    t.querySelector(".bar div").style.width = (share * 100).toFixed(1) + "%";
-    t.querySelector(".bar").classList.toggle("full", share >= 1);
+    t.querySelector(".meter div").style.width = (share * 100).toFixed(1) + "%";
+    t.querySelector(".meter").classList.toggle("full", share >= 1);
     const down = t.querySelector(".f-down"), up = t.querySelector(".f-up");
-    down.placeholder = `none (${l.default_down})`;
-    up.placeholder = `none (${l.default_up})`;
-    t.querySelector(".f-cap").placeholder = "none";
+    // Empty field: the link's own ceiling from the command line / setup is used.
+    down.placeholder = `default ${l.default_down}`;
+    up.placeholder = `default ${l.default_up}`;
+    t.querySelector(".f-cap").placeholder = "no cap";
     fill(down, l.down_limit);
     fill(up, l.up_limit);
     fill(t.querySelector(".f-cap"), l.cap_mb);
   });
-  draw("chart-rx", "legend-rx", s, "rx", "tun_rx");
-  draw("chart-tx", "legend-tx", s, "tx", "tun_tx");
+  draw(s);
 }
 
-// A line chart: one line per link, and a dashed grey line for the whole tunnel.
-function draw(canvasId, legendId, s, key, tunKey) {
-  const cv = el(canvasId);
+// The chart: one line per link and a dashed line for the whole tunnel, download or upload.
+function draw(s) {
+  const key = dir, tunKey = "tun_" + dir;
+  const cv = el("chart");
   const dpr = window.devicePixelRatio || 1;
   const w = cv.clientWidth, hgt = cv.clientHeight;
   cv.width = w * dpr; cv.height = hgt * dpr;
   const g = cv.getContext("2d");
   g.scale(dpr, dpr);
-  const pad = { l: 34, r: 6, t: 8, b: 18 };
+  const pad = { l: 36, r: 4, t: 8, b: 22 };
   const hist = s.history;
   let max = 1;
   for (const p of hist) { max = Math.max(max, p[tunKey], ...p[key]); }
@@ -214,37 +405,58 @@ function draw(canvasId, legendId, s, key, tunKey) {
   max = [1, 2, 5, 10].map((m) => m * step).find((v) => v >= max);
   const x = (k) => pad.l + (w - pad.l - pad.r) * (hist.length > 1 ? k / (hist.length - 1) : 0);
   const y = (v) => pad.t + (hgt - pad.t - pad.b) * (1 - v / max);
-  g.font = "11px system-ui, sans-serif";
+  g.font = `12px ${color("--mono") || "monospace"}`;
   g.fillStyle = color("--muted");
   g.strokeStyle = color("--line");
   g.lineWidth = 1;
   for (const v of [0, max / 2, max]) {
     g.beginPath(); g.moveTo(pad.l, y(v)); g.lineTo(w - pad.r, y(v)); g.stroke();
-    g.fillText(String(+v.toFixed(1)), 2, y(v) + 4);
+    g.fillText(String(+v.toFixed(1)), 0, y(v) + 4);
   }
   g.fillText("2 min ago", pad.l, hgt - 4);
-  g.fillText("now", w - pad.r - 22, hgt - 4);
+  g.textAlign = "right"; g.fillText("now", w - pad.r, hgt - 4); g.textAlign = "left";
   const line = (values, stroke, dashed) => {
     g.beginPath();
     values.forEach((v, k) => (k ? g.lineTo(x(k), y(v)) : g.moveTo(x(k), y(v))));
-    g.strokeStyle = stroke; g.lineWidth = 2; g.setLineDash(dashed ? [5, 4] : []);
+    g.strokeStyle = stroke; g.lineWidth = dashed ? 1.5 : 2; g.lineJoin = "round"; g.setLineDash(dashed ? [5, 4] : []);
     g.stroke(); g.setLineDash([]);
   };
+  s.links.forEach((l, i) => line(hist.map((p) => p[key][i]), color(lanes[i].v), false));
   line(hist.map((p) => p[tunKey]), color("--tun"), true);
-  s.links.forEach((l, i) => line(hist.map((p) => p[key][i]), linkColor(i), false));
-  const legend = s.links.map((l, i) => `<span><i style="background:${linkColor(i)}"></i></span>`);
-  el(legendId).innerHTML = legend.join("") + `<span><i style="background:${color("--tun")}"></i>whole tunnel</span>`;
-  el(legendId).querySelectorAll("span").forEach((sp, i) => { if (i < s.links.length) sp.append(s.links[i].card); });
+  const box = el("legend");
+  box.innerHTML = "";
+  const item = (text, stroke, dashed) => {
+    const sp = document.createElement("span");
+    const i = document.createElement("i");
+    i.style.borderTopColor = stroke;
+    if (dashed) i.className = "dash";
+    sp.append(i, text);
+    box.append(sp);
+  };
+  s.links.forEach((l, i) => item(tag(l.card, i), color(lanes[i].v), false));
+  item("whole tunnel", color("--tun"), true);
 }
+
+// Download / upload buttons above the chart.
+document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
+  dir = b.dataset.dir;
+  document.querySelectorAll(".seg button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+  if (last) draw(last);
+}));
 
 async function refresh() {
   try {
     const r = await fetch("/api/state");
     show(await r.json());
-  } catch (e) { el("conn").textContent = "the client is not running"; }
+  } catch (e) {
+    document.body.classList.add("stale");
+    el("conn").className = "conn down";
+    el("conn-text").textContent = "The client is not running: the numbers are the last ones received";
+  }
 }
 el("reset-day").addEventListener("change", (e) => set({ reset_day: e.target.value }));
 window.addEventListener("resize", () => last && show(last));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => last && show(last));
 refresh();
 setInterval(refresh, 1000);
 </script>

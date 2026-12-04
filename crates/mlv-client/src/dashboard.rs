@@ -13,6 +13,8 @@
 //   the caps and applies the user's choices to the scheduler.
 // - serve(): a tiny web server on 127.0.0.1 only (never reachable from the network):
 //     GET  /              the page
+//     GET  /index         the project's index page (index.html), linked to and from the
+//                         dashboard
 //     GET  /api/state     the live numbers, as JSON
 //     POST /api/set?...   change a setting (card=..&enabled=0|1&down=..&up=..&cap_mb=.., or
 //                         reset_day=.., or card=..&reset_usage=1)
@@ -264,6 +266,9 @@ async fn handle(mut stream: TcpStream, shared: &Shared, port: u16) -> io::Result
 
     let (status, kind, body) = match (method, path) {
         ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
+        ("GET", "/index" | "/index.html") => {
+            ("200 OK", "text/html; charset=utf-8", INDEX.to_string())
+        }
         ("GET", "/api/state") => ("200 OK", "application/json", state_json(shared)),
         ("POST", "/api/set") => {
             let local_host =
@@ -478,6 +483,9 @@ fn state_json(shared: &Shared) -> String {
 
 /// The page itself (HTML, CSS and JavaScript in one piece, no outside files).
 const PAGE: &str = include_str!("dashboard.html");
+/// The project's index page: what MultiLink VPN is, how it works and what it measured (one file,
+/// like the dashboard, built into the program).
+const INDEX: &str = include_str!("index.html");
 
 #[cfg(test)]
 mod tests {
