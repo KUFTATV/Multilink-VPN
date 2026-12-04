@@ -304,6 +304,22 @@ footer.closing .wrap { display: flex; flex-direction: column; justify-content: s
   transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid var(--lane-a); }
 .mo-io.is-open > .mo-io__stage { display: none; }
 
+/* ---- Method: the V-model picture on a white panel (the image has a white ground) ---- */
+.method { display: flex; flex-direction: column; }
+.method-text { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 24px; align-items: start; }
+.method-text h2 { grid-column: 1 / span 5; }
+.method-text > div { grid-column: 7 / span 6; }
+.method-text .lead:first-child { margin-top: 0; }
+.method-pic { position: relative; flex: 1; min-height: 0; margin-top: 40px; background: #fff; padding: 0; text-decoration: none; }
+/* The picture fills the panel (minus a margin) and keeps its shape, whatever the screen height. */
+.method-pic img { position: absolute; inset: 24px; width: calc(100% - 48px); height: calc(100% - 48px); object-fit: contain; }
+@media (max-width: 1023px) {
+  .method-text { display: block; }
+  .method-text > div { margin-top: 20px; }
+  .method-pic { flex: none; height: auto; padding: 16px; }
+  .method-pic img { position: static; width: 100%; height: auto; }
+}
+
 /* ---- Diagrams: the specification's figures, as images (served from figures/) ---- */
 main > section.diagrams { height: auto; min-height: 100svh; }
 .diagrams .lead { max-width: 60ch; }
@@ -699,6 +715,25 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
   </div>
 </section>
 
+<!-- 8b. Method: the incremental V-model, before the milestones it was used for. -->
+<section id="method">
+  <div class="wrap method">
+    <div class="method-text">
+      <h2>Built as an incremental V&#8209;model</h2>
+      <div>
+        <p class="lead">Each of the ten milestones was a small V: its test was written before the code, then it was
+          checked at three levels: unit tests, the 26 sandbox checks and a real test on real links.</p>
+        <p class="lead">A pure V-model fixes every requirement at the start. Ours could change between milestones,
+          because the real links kept teaching us something: lost Wi-Fi packets led to loss recovery, deep 4G
+          buffers to rate adaptation.</p>
+      </div>
+    </div>
+    <a class="panel method-pic" href="figures/v-model.png" target="_blank" rel="noopener">
+      <img src="figures/v-model.png" alt="The V of one milestone: goal and test written first, design, module design, code, then unit tests, integration test (sandbox) and acceptance (real test), each checking the matching design level; then the next milestone" loading="lazy" decoding="async">
+    </a>
+  </div>
+</section>
+
 <!-- 9. How it was built. -->
 <section class="ground-surface" id="built">
   <div class="wrap grid split">
@@ -750,10 +785,6 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
       <li>
         <a class="shot" href="figures/server-packet-paths.png" target="_blank" rel="noopener"><img src="figures/server-packet-paths.png" alt="Inside the server" loading="lazy" decoding="async"></a>
         <div><h3>Inside the server</h3><p>One UDP port for every link: check, decrypt, reorder, then out to the Internet through NAT.</p></div>
-      </li>
-      <li class="wide">
-        <a class="shot" href="figures/v-model.png" target="_blank" rel="noopener"><img src="figures/v-model.png" alt="How it was built: an incremental V-model" loading="lazy" decoding="async"></a>
-        <div><h3>How it was built: an incremental V-model</h3><p>Each of the ten milestones had its test written first, then unit tests, the 26 sandbox checks and a real test on real links.</p></div>
       </li>
     </ul>
   </div>
