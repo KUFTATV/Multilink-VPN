@@ -1,0 +1,447 @@
+<!doctype html>
+<!-- MultiLink VPN: the project's index page and presentation storyboard (15 slides, 16:9).
+     Served by mlv-client itself at http://localhost:8099/index (dashboard.rs embeds this file),
+     next to the dashboard at "/". Nothing comes from the Internet.
+     Each <section class="slide"> is one slide; the <aside class="notes"> after it holds the speaker
+     notes. Meant to be converted to .pptx later (one section = one slide, notes = speaker notes):
+     the header and contents above the slides are page chrome, not slides.
+     Colours: blue = Ethernet / Wi-Fi, amber = 4G, ink = the tunnel (same as the dashboard). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MultiLink VPN project</title>
+<style>
+  :root {
+    --ink: #1B2430;      /* text, and the tunnel: both links merged */
+    --paper: #FAFBFC;    /* slide background */
+    --lane-a: #2F6FDE;   /* Ethernet / Wi-Fi */
+    --lane-b: #E8890C;   /* 4G */
+    --muted: #6B7685;    /* secondary text, axes */
+    --rule: #D9DEE5;     /* table lines, frames */
+    --neutral: #E3E7ED;  /* fills that carry no link meaning */
+    /* Page around the slides (the slides themselves always stay on paper). */
+    --page: #E9ECF0; --page-text: #1B2430; --page-muted: #5F6A79; --chip: #FFFFFF; --notes-bg: #F3F5F8; --notes-text: #3D4652;
+    /* Condensed display face: Archivo if installed, else Bahnschrift (Windows), else the system's. */
+    --display: "Archivo", "Bahnschrift", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #12151A; --page-text: #E6E9EE; --page-muted: #9AA3B0; --chip: #1B2028;
+            --notes-bg: #1B2028; --notes-text: #C4CBD5; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0; background: var(--page); color: var(--page-text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--page-text); outline-offset: 2px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 16px 64px; }
+
+  /* ---- Page chrome (not part of the slides) ---- */
+  .topbar { position: sticky; top: 0; z-index: 2; background: var(--page);
+            border-bottom: 1px solid color-mix(in srgb, var(--page-muted) 30%, transparent); }
+  .topbar-in { max-width: 1100px; margin: 0 auto; padding: 12px 16px; display: flex; align-items: center;
+               justify-content: space-between; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 0; font-family: var(--display);
+           font-stretch: 75%; font-variation-settings: "wdth" 75; font-weight: 700; font-size: 20px; }
+  .mark { width: 18px; height: 22px; flex: none; }
+  .nav { font-size: 14px; text-decoration: none; padding: 6px 12px; border-radius: 99px; white-space: nowrap;
+         background: var(--chip); border: 1px solid color-mix(in srgb, var(--page-muted) 35%, transparent); }
+  .nav:hover { border-color: var(--page-muted); }
+
+  .intro { padding: 36px 0 8px; }
+  .intro h1 { font-family: var(--display); font-stretch: 75%; font-variation-settings: "wdth" 75; font-weight: 700;
+              font-size: clamp(32px, 6vw, 52px); line-height: 1.02; letter-spacing: -0.01em; margin: 0 0 10px; }
+  .intro p { margin: 0; max-width: 62ch; color: var(--page-muted); font-size: 16px; line-height: 1.5; }
+  .key { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 13px; color: var(--page-muted); }
+  .key i { display: inline-block; width: 14px; height: 4px; vertical-align: middle; margin-right: 6px; }
+
+  .contents { list-style: none; padding: 0; margin: 24px 0 0; display: grid; gap: 8px;
+              grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); counter-reset: none; }
+  .contents a { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; border-radius: 8px;
+                text-decoration: none; background: var(--chip); font-size: 14px; line-height: 1.3; height: 100%;
+                border: 1px solid transparent; }
+  .contents a:hover { border-color: color-mix(in srgb, var(--page-muted) 50%, transparent); }
+  .contents b { font-variant-numeric: tabular-nums; color: var(--page-muted); font-weight: 600; min-width: 2ch; }
+
+  .tools { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 28px;
+           font-size: 14px; color: var(--page-muted); }
+  .tools label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  body.hide-notes .notes { display: none; }
+
+  /* ---- Slides ---- */
+  .slide {
+    position: relative; aspect-ratio: 16 / 9; background: var(--paper); color: var(--ink);
+    container-type: inline-size; overflow: hidden;
+    padding: 6cqw 7cqw 6cqw 9cqw; margin-top: 28px;
+    box-shadow: 0 1px 2px rgba(27, 36, 48, .12);
+  }
+  /* The motif: two lanes on the left edge that merge into one tunnel line. */
+  .slide::before {
+    content: ""; position: absolute; left: 3.2cqw; top: 0; bottom: 0; width: 2.4cqw;
+    background:
+      linear-gradient(var(--lane-a), var(--lane-a)) 0 0 / 0.45cqw 58% no-repeat,
+      linear-gradient(var(--lane-b), var(--lane-b)) 1.1cqw 0 / 0.45cqw 58% no-repeat,
+      linear-gradient(var(--ink), var(--ink)) 0.55cqw 100% / 0.6cqw 42% no-repeat;
+  }
+  .slide h1, .slide h2 {
+    margin: 0 0 3cqw; font-family: var(--display); font-stretch: 75%; font-variation-settings: "wdth" 72;
+    font-weight: 750; letter-spacing: -0.01em; line-height: 1.02;
+  }
+  .slide h1 { font-size: 7.4cqw; max-width: 14ch; }
+  .slide h2 { font-size: 4.2cqw; max-width: 26ch; }
+  .slide p, .slide li, .slide td, .slide th { font-size: 2.05cqw; line-height: 1.4; }
+  .slide p { margin: 0 0 1.6cqw; max-width: 60ch; }
+  .slide ul { margin: 0; padding-left: 2.2cqw; max-width: 62ch; }
+  .slide li { margin-bottom: 1.1cqw; }
+  .slide li::marker { color: var(--muted); }
+  .num { font-variant-numeric: tabular-nums; }
+  .page { position: absolute; right: 4cqw; bottom: 3cqw; font-size: 1.5cqw; color: var(--muted); }
+  .sub { font-size: 2.6cqw; color: var(--muted); max-width: 40ch; }
+  .meta { position: absolute; left: 9cqw; bottom: 6cqw; font-size: 1.8cqw; line-height: 1.5; color: var(--muted); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 4cqw; align-items: start; }
+  .two.wide { grid-template-columns: 1.6fr 1fr; }
+  .big { font-family: var(--display); font-stretch: 75%; font-size: 9cqw; font-weight: 750;
+         font-variation-settings: "wdth" 72; line-height: 1; }
+  .big small { font-family: system-ui, sans-serif; font-stretch: normal; font-size: 2.2cqw; font-weight: 400;
+               font-variation-settings: "wdth" 100; color: var(--muted); display: block; margin-top: 1cqw; }
+  .a { color: var(--lane-a); } .b { color: var(--lane-b); }
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1.5px solid var(--ink); padding: 0.6cqw 1cqw 0.6cqw 0; }
+  td { border-bottom: 1px solid var(--rule); padding: 0.7cqw 1cqw 0.7cqw 0; }
+  td.r, th.r { text-align: right; }
+  th small { display: block; font-weight: 400; font-size: 0.8em; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; background: #EEF1F5; padding: 0 0.3em; border-radius: 3px; }
+  svg { width: 100%; height: auto; display: block; }
+  .slide svg text { font-family: system-ui, sans-serif; fill: var(--ink); }
+  .notes { margin: 8px 0 0; padding: 10px 14px; font-size: 14px; line-height: 1.5; color: var(--notes-text);
+           background: var(--notes-bg); border-left: 3px solid var(--rule); }
+  .notes::before { content: "Speaker notes: "; font-weight: 600; }
+  @media (max-width: 600px) { .notes { font-size: 13px; } .tools { flex-direction: column; align-items: flex-start; } }
+  @media print {
+    body { background: none; } .topbar, .intro, .contents, .tools, .notes { display: none; }
+    .slide { box-shadow: none; break-after: page; margin: 0; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <p class="brand">
+      <svg class="mark" viewBox="0 0 18 22" aria-hidden="true">
+        <rect x="2" y="0" width="3" height="12" fill="#2F6FDE"/>
+        <rect x="9" y="0" width="3" height="12" fill="#E8890C"/>
+        <rect x="4" y="13" width="6" height="9" fill="currentColor"/>
+      </svg>
+      MultiLink VPN
+    </p>
+    <a class="nav" id="to-dashboard" href="/">&larr; Live dashboard</a>
+  </div>
+</header>
+<main>
+
+<div class="intro">
+  <h1>The project in 15 slides</h1>
+  <p>A link-aggregation VPN written in Rust: it combines home Ethernet or Wi-Fi and a 4G phone into one
+     encrypted connection, so even a single download uses both. The 15 slides below tell the story of
+     the project, each with its speaker notes.</p>
+  <div class="key">
+    <span><i style="background:var(--lane-a)"></i>Ethernet / Wi-Fi</span>
+    <span><i style="background:var(--lane-b)"></i>4G</span>
+    <span><i style="background:currentColor"></i>the tunnel, both links merged</span>
+  </div>
+</div>
+
+<nav aria-label="Slides"><ol class="contents" id="contents"></ol></nav>
+
+<div class="tools">
+  <span>15 slides, 16:9</span>
+  <label><input type="checkbox" id="notes-toggle" checked> Show speaker notes</label>
+</div>
+
+<!-- 1 -->
+<section class="slide" id="slide-1">
+  <h1>MultiLink VPN</h1>
+  <p class="sub">One download, every connection you have: a link-aggregation VPN written in Rust.</p>
+  <p class="meta">Youssef Sabri, 2nd year CS1, ISI (University of Tunis El Manar)<br>
+     Information Systems Design, Dr. Zakia Zouaighia, 2026/2027</p>
+  <span class="page">1 / 15</span>
+</section>
+<aside class="notes">Introduce the project in one sentence: it combines home Ethernet or Wi-Fi and a 4G phone into one encrypted connection, so even a single download uses both.</aside>
+
+<!-- 2 -->
+<section class="slide" id="slide-2">
+  <h2>One download only ever uses one connection</h2>
+  <div class="two">
+    <ul>
+      <li>Many homes have two ways online: the box and a phone.</li>
+      <li>The operating system sends each connection over one of them.</li>
+      <li>Load balancers spread <em>connections</em>, so a launcher that downloads over a single
+          connection (HoYoPlay) stays at one link's speed.</li>
+    </ul>
+    <div class="big num">≈ 6.5 MB/s<small>HoYoPlay with a per-connection balancer: one link used, the other idle</small></div>
+  </div>
+  <span class="page">2 / 15</span>
+</section>
+<aside class="notes">We measured this with rust-dispatch-proxy, a per-connection balancer: HoYoPlay got about 6.5 MB/s and only one link carried traffic. Steam and speed tests open many connections, which is why they look fine with simple balancers.</aside>
+
+<!-- 3 -->
+<section class="slide" id="slide-3">
+  <h2>Split the packets, not the connections</h2>
+  <svg viewBox="0 0 1000 300" role="img" aria-label="Packets from the PC go over two links and merge at the server">
+    <rect x="10" y="110" width="150" height="80" rx="8" fill="none" stroke="#1B2430" stroke-width="2"/>
+    <text x="85" y="157" text-anchor="middle" font-size="24">Your PC</text>
+    <path d="M160 135 C 300 135, 330 60, 470 60 L 620 60 C 700 60, 720 140, 790 145" fill="none" stroke="#2F6FDE" stroke-width="6"/>
+    <path d="M160 165 C 300 165, 330 240, 470 240 L 620 240 C 700 240, 720 160, 790 155" fill="none" stroke="#E8890C" stroke-width="6"/>
+    <text x="545" y="45" text-anchor="middle" font-size="20" fill="#2F6FDE" style="fill:#2F6FDE">Ethernet: 1, 3, 4, 6</text>
+    <text x="545" y="275" text-anchor="middle" font-size="20" fill="#E8890C" style="fill:#E8890C">4G: 2, 5</text>
+    <rect x="790" y="110" width="140" height="80" rx="8" fill="#1B2430"/>
+    <text x="860" y="146" text-anchor="middle" font-size="22" fill="#FAFBFC" style="fill:#FAFBFC">Server</text>
+    <text x="860" y="172" text-anchor="middle" font-size="16" fill="#FAFBFC" style="fill:#FAFBFC">1 2 3 4 5 6</text>
+    <path d="M930 150 L 995 150" stroke="#1B2430" stroke-width="10"/>
+  </svg>
+  <p>Every packet gets a number and goes on whichever link delivers it first. A server in the cloud
+     puts them back in order and sends them to the Internet with one address.</p>
+  <span class="page">3 / 15</span>
+</section>
+<aside class="notes">This is the core idea. A server is needed because a download is tied to one IP address: only a machine on the far side of your links can split it. Speedify works the same way.</aside>
+
+<!-- 4 -->
+<section class="slide" id="slide-4">
+  <h2>What runs where</h2>
+  <table>
+    <tr><th>Part</th><th>Where</th><th>What it does</th></tr>
+    <tr><td><code>mlv-client</code></td><td>PC (Linux or Windows)</td><td>Captures all traffic in a virtual card, numbers, encrypts and spreads it; dashboard</td></tr>
+    <tr><td>Links</td><td>Wi-Fi / Ethernet, 4G phone</td><td>One encrypted UDP tunnel per link, each bound to its own card</td></tr>
+    <tr><td><code>mlv-server</code></td><td>Azure VM, Italy North</td><td>Checks, decrypts, reorders, sends out through NAT; spreads the replies back</td></tr>
+    <tr><td><code>mlv-proto</code></td><td>shared library</td><td>Header, encryption, scheduler, reorder buffer, pairing codes</td></tr>
+  </table>
+  <p style="margin-top:2.5cqw">Three Rust crates in one workspace: about 7,000 lines, 5,000 of them code and the rest comments.</p>
+  <span class="page">4 / 15</span>
+</section>
+<aside class="notes">Point at the deployment diagram in the specification if needed. The server is a small Azure VM; the client is the same program on Linux and Windows.</aside>
+
+<!-- 5 -->
+<section class="slide" id="slide-5">
+  <h2>Every packet carries a 20-byte header</h2>
+  <div class="two">
+    <ul>
+      <li>Type, session and a 64-bit sequence number are protected by the encryption.</li>
+      <li>Link, flags and send time change per copy, so a re-sent packet is never encrypted twice.</li>
+      <li>1216-byte packets become exactly 1280 bytes on the wire: no fragmentation on any path.</li>
+    </ul>
+    <!-- Grey for "protected", white for "per copy": blue is kept for Ethernet / Wi-Fi only. -->
+    <svg viewBox="0 0 420 260" role="img" aria-label="Header layout">
+      <rect x="0" y="0" width="105" height="40" fill="#D3D9E1" stroke="#1B2430"/><text x="52" y="26" text-anchor="middle" font-size="16">type</text>
+      <rect x="105" y="0" width="105" height="40" fill="#fff" stroke="#1B2430"/><text x="157" y="26" text-anchor="middle" font-size="16">flags</text>
+      <rect x="210" y="0" width="210" height="40" fill="#fff" stroke="#1B2430"/><text x="315" y="26" text-anchor="middle" font-size="16">link</text>
+      <rect x="0" y="40" width="420" height="40" fill="#D3D9E1" stroke="#1B2430"/><text x="210" y="66" text-anchor="middle" font-size="16">session</text>
+      <rect x="0" y="80" width="420" height="80" fill="#D3D9E1" stroke="#1B2430"/><text x="210" y="126" text-anchor="middle" font-size="18" font-weight="700">sequence number</text>
+      <rect x="0" y="160" width="420" height="40" fill="#fff" stroke="#1B2430"/><text x="210" y="186" text-anchor="middle" font-size="16">send time</text>
+      <rect x="0" y="210" width="20" height="16" fill="#D3D9E1" stroke="#1B2430"/><text x="28" y="223" font-size="14">protected by encryption</text>
+      <rect x="220" y="210" width="20" height="16" fill="#fff" stroke="#1B2430"/><text x="248" y="223" font-size="14">per copy</text>
+    </svg>
+  </div>
+  <span class="page">5 / 15</span>
+</section>
+<aside class="notes">The sequence number does three jobs: encryption nonce, replay protection and reordering. The MTU was 1400 until the first Azure test showed fragments being lost: pings worked but web pages hung.</aside>
+
+<!-- 6 -->
+<section class="slide" id="slide-6">
+  <h2>Encrypted, and only for paired devices</h2>
+  <ul>
+    <li>Noise IK handshake (the WireGuard pattern): both sides prove who they are with X25519 keys.</li>
+    <li>ChaCha20-Poly1305 for every packet, one key per direction, keys renewed every hour.</li>
+    <li>Anti-replay window: a recorded packet sent again is dropped.</li>
+    <li>Pairing code <code>mlv1-…</code>: server address, key and a one-time secret in 92 characters.
+        It works once and expires after 10 minutes.</li>
+  </ul>
+  <span class="page">6 / 15</span>
+</section>
+<aside class="notes">Demo idea: show that a ping's contents can't be read on the cable (one of the sandbox checks). Mention that an unknown key gets no answer at all.</aside>
+
+<!-- 7 -->
+<section class="slide" id="slide-7">
+  <h2>Each packet goes where it arrives first</h2>
+  <p>Arrival time on a link = half its round trip + what is already queued on it ÷ its speed.</p>
+  <svg viewBox="0 0 1000 220" role="img" aria-label="Wi-Fi arrives at 30 ms, 4G at 38 ms, so Wi-Fi is chosen">
+    <text x="0" y="55" font-size="22">Wi-Fi</text>
+    <rect x="120" y="30" width="225" height="40" fill="#2F6FDE" opacity=".45"/><rect x="345" y="30" width="225" height="40" fill="#2F6FDE"/>
+    <text x="590" y="57" font-size="22" font-weight="700">30 ms, chosen</text>
+    <text x="0" y="135" font-size="22">4G</text>
+    <rect x="120" y="110" width="450" height="40" fill="#E8890C" opacity=".45"/><rect x="570" y="110" width="120" height="40" fill="#E8890C"/>
+    <text x="710" y="137" font-size="22">38 ms</text>
+    <text x="120" y="195" font-size="18" fill="#6B7685" style="fill:#6B7685">light: half the round trip     dark: time waiting in its queue</text>
+  </svg>
+  <p>The fast link fills first; the slow one gets traffic once it would deliver sooner.</p>
+  <span class="page">7 / 15</span>
+</section>
+<aside class="notes">Taking turns would overload the slow link. This "earliest delivery" rule uses both fully. Numbers from the specification's worked example.</aside>
+
+<!-- 8 -->
+<section class="slide" id="slide-8">
+  <h2>Putting packets back in order, and asking again</h2>
+  <div class="two wide">
+    <ul>
+      <li>Early packets wait in a reorder buffer until the missing number arrives.</li>
+      <li>A number missing for longer than the links' delay jitter is asked for again (NACK).</li>
+      <li>The sender re-sends the same encrypted bytes, on another link if needed.</li>
+      <li>After 100 ms it gives up on that number, so one loss can't block the tunnel.</li>
+    </ul>
+    <div class="big num">100 ms<small>the longest one missing packet can hold the others back</small></div>
+  </div>
+  <span class="page">8 / 15</span>
+</section>
+<aside class="notes">Why it matters: the first real test on home Wi-Fi lost 2 to 5% of packets; every loss reached TCP and "both links" was slower than one. With recovery, the sandbox keeps about half its speed even at 3% loss.</aside>
+
+<!-- 9 -->
+<section class="slide" id="slide-9">
+  <h2>Finding each link's real speed</h2>
+  <div class="two">
+    <ul>
+      <li>First version: guess from queue delay, ×1.1 up and ×0.5 down. On 4G it swung between 0 and 80 Mbit/s.</li>
+      <li>Now: the PC reports what each link really delivered; the server aims just above it, and never below 0.9 × it when slowing down.</li>
+      <li>Re-sent copies are capped at 10% of the traffic.</li>
+    </ul>
+    <div class="big num">23% → 8%<small>share of the traffic wasted on re-sent copies, on the real 4G link</small></div>
+  </div>
+  <span class="page">9 / 15</span>
+</section>
+<aside class="notes">This is the most recent work (December), deployed and tested on the Windows PC. Same idea as Google's BBR: a link can't deliver more than it can carry. [Recheck the numbers after the final tuning run.]</aside>
+
+<!-- 10 -->
+<section class="slide" id="slide-10">
+  <h2>Losing a link doesn't drop the connection</h2>
+  <div class="two wide">
+    <ul>
+      <li>Probes every 100 ms on every link double as keepalives.</li>
+      <li>750 ms of silence: the link is taken out of use on both sides, and used again when it answers.</li>
+      <li>Phone unplugged and plugged back in: the link re-opens by itself.</li>
+      <li>Server restarted: the client reconnects within seconds.</li>
+    </ul>
+    <div class="big num">750 ms<small>of silence before a link is taken out of use</small></div>
+  </div>
+  <span class="page">10 / 15</span>
+</section>
+<aside class="notes">Real test: unplugging the phone during a download, the client logged "card disappeared", then "card is back, link re-opened", and the download continued at 80 Mbit/s over both links.</aside>
+
+<!-- 11 -->
+<section class="slide" id="slide-11">
+  <h2>Set up with one file on each side</h2>
+  <table>
+    <tr><th>Step</th><th>On</th><th>Command</th></tr>
+    <tr><td class="num">1</td><td>server</td><td><code>sudo ./mlv-server install</code></td></tr>
+    <tr><td class="num">2</td><td>server</td><td><code>sudo mlv-server pair</code> → prints a code</td></tr>
+    <tr><td class="num">3</td><td>PC</td><td><code>mlv-client pair &lt;code&gt;</code></td></tr>
+    <tr><td class="num">4</td><td>PC</td><td><code>mlv-client up</code></td></tr>
+  </table>
+  <p style="margin-top:2.5cqw">Static programs, no configuration file to edit; <code>up</code> finds the
+     connections itself and puts the normal routes back on Ctrl+C.</p>
+  <span class="page">11 / 15</span>
+</section>
+<aside class="notes">Tested from scratch: a fresh VM and a PC with nothing installed were set up with exactly these four commands.</aside>
+
+<!-- 12 -->
+<section class="slide" id="slide-12">
+  <h2>A dashboard on the PC</h2>
+  <ul>
+    <li>Live download and upload speed of each link, and of the whole tunnel.</li>
+    <li>Switch a link off, limit its speed, or give it a monthly data cap.</li>
+    <li>Changes apply immediately: a switched-off link carries 0.0 MB.</li>
+    <li>Served by the client itself at <code>localhost:8099</code>, reachable from this PC only.</li>
+  </ul>
+  <span class="page">12 / 15</span>
+</section>
+<aside class="notes">Insert a screenshot of the dashboard here (both links, charts). Mention the data cap was the reason for this feature: 4G data is limited.</aside>
+
+<!-- 13 -->
+<section class="slide" id="slide-13">
+  <h2>The same client on Windows</h2>
+  <ul>
+    <li>One <code>.exe</code> with the Wintun driver inside; no installer.</li>
+    <li>Only the operating-system layer differs: adapter list, socket binding, routes, folder rights.</li>
+    <li>Built on Linux (cross-compiled) and checked for Windows after every change.</li>
+  </ul>
+  <span class="page">13 / 15</span>
+</section>
+<aside class="notes">Two Windows surprises from the real test: IPv6 refuses an MTU under 1280 (error 87), and Windows may prefer the tethered phone as its normal connection, so mobile data gets used when the VPN is off.</aside>
+
+<!-- 14 -->
+<section class="slide" id="slide-14">
+  <h2>Built in ten tested steps</h2>
+  <!-- All milestones in ink: blue and amber are kept for the two kinds of link. -->
+  <svg viewBox="0 0 1000 250" role="img" aria-label="Milestones from 7 to 29 November 2026">
+    <line x1="20" y1="120" x2="980" y2="120" stroke="#1B2430" stroke-width="3"/>
+    <g font-size="18">
+      <circle cx="20" cy="120" r="8" fill="#1B2430"/><text x="20" y="160" text-anchor="middle">7 Nov</text><text x="20" y="95" text-anchor="middle">start</text>
+      <circle cx="580" cy="120" r="8" fill="#1B2430"/><text x="580" y="160" text-anchor="middle">20 Nov</text><text x="580" y="95" text-anchor="middle">M1 tunnel</text>
+      <circle cx="800" cy="120" r="8" fill="#1B2430"/><text x="800" y="160" text-anchor="middle">26 Nov</text><text x="800" y="95" text-anchor="middle">M3 async</text>
+      <circle cx="880" cy="120" r="8" fill="#1B2430"/><text x="880" y="200" text-anchor="middle">28 Nov</text><text x="880" y="65" text-anchor="middle">M4–M6</text>
+      <circle cx="960" cy="120" r="8" fill="#1B2430"/><text x="960" y="160" text-anchor="middle">29 Nov</text><text x="960" y="95" text-anchor="middle">M7–M10</text>
+    </g>
+  </svg>
+  <p>Iterative and incremental, with agile practices: each milestone ended with a working program,
+     an automatic sandbox test (26 checks) and a real test before its commit.</p>
+  <span class="page">14 / 15</span>
+</section>
+<aside class="notes">Planned six weeks, took about three. Real tests changed the plan several times (MTU, loss recovery, rate adaptation). The full timeline is in the specification.</aside>
+
+<!-- 15 -->
+<section class="slide" id="slide-15">
+  <h2>Results, and what's next</h2>
+  <div class="two">
+    <table>
+      <tr><th>Single download</th><th class="r">Alone<small><span class="a">Eth / Wi-Fi</span> / <span class="b">4G</span></small></th><th class="r">Both</th></tr>
+      <tr><td>Linux PC, Wi-Fi + 4G</td><td class="r num"><span class="a">39.7</span> / <span class="b">71.8</span></td><td class="r num"><b>88.6</b></td></tr>
+      <tr><td>Windows PC, Ethernet + 4G</td><td class="r num"><span class="a">37.8</span> / <span class="b">147.4</span></td><td class="r num"><b>157.5</b></td></tr>
+      <tr><td>Sandbox, 50 + 20 Mbit/s</td><td class="r num"><span class="a">39.5</span> / <span class="b">17.5</span></td><td class="r num"><b>53.3</b></td></tr>
+    </table>
+    <div>
+      <div class="big num">16.5 MB/s<small>HoYoPlay over one connection, both links (<span class="a">36</span> + <span class="b">114</span> Mbit/s)</small></div>
+      <ul style="margin-top:3cqw">
+        <li>Next: kill switch, several devices per server, more tuning for jumpy 4G.</li>
+      </ul>
+    </div>
+  </div>
+  <span class="page">15 / 15</span>
+</section>
+<aside class="notes">Speeds in Mbit/s, best runs, server on Azure in Italy. Close with the HoYoPlay number: 16.5 MB/s against about 6.5 with a per-connection balancer. Then questions.</aside>
+
+</main>
+<script>
+"use strict";
+// Contents: one entry per slide, taken from the slides' own titles (so it can't drift).
+const list = document.getElementById("contents");
+document.querySelectorAll("section.slide").forEach((s, i) => {
+  const title = s.querySelector("h1, h2").textContent;
+  const li = document.createElement("li");
+  const a = document.createElement("a");
+  a.href = "#" + s.id;
+  const n = document.createElement("b");
+  n.textContent = i + 1;
+  a.append(n, title);
+  li.append(a);
+  list.append(li);
+});
+
+// Speaker notes on or off (remembered in this browser).
+const toggle = document.getElementById("notes-toggle");
+const apply = () => document.body.classList.toggle("hide-notes", !toggle.checked);
+try { toggle.checked = localStorage.getItem("mlv-notes") !== "off"; } catch (e) {}
+apply();
+toggle.addEventListener("change", () => {
+  apply();
+  try { localStorage.setItem("mlv-notes", toggle.checked ? "on" : "off"); } catch (e) {}
+});
+
+// Opened as a file (docs/presentation.html) rather than from the client: point the
+// dashboard link at the client's usual address.
+if (location.protocol === "file:") {
+  document.getElementById("to-dashboard").href = "http://localhost:8099/";
+}
+</script>
+</body>
+</html>
