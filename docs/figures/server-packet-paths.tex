@@ -1,0 +1,112 @@
+\documentclass[tikz,border=12pt]{standalone}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.multipart,shapes.misc,
+  fit,calc,decorations.pathreplacing,patterns,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+% ---------------------------------------------------------------- style
+\definecolor{mlvblue}{HTML}{2E4A7D}
+\definecolor{mlvbar}{HTML}{4A6FAE}
+\definecolor{mlvlight}{HTML}{EAEEF5}
+\definecolor{mlvaad}{HTML}{D6E0F0}
+\definecolor{mlvorange}{HTML}{D9622B}
+\definecolor{mlvgreen}{HTML}{1F9D55}
+\definecolor{mlvred}{HTML}{B8362E}
+\definecolor{mlvgrey}{HTML}{8A919C}
+
+
+
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelsep=endash}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\thead}[1]{#1}
+\newcommand{\code}[1]{\texttt{#1}}
+\renewcommand{\arraystretch}{1.15}
+\usepackage{colortbl}
+
+% status marks for the requirement tables
+\newcommand{\done}{\textcolor{mlvgreen}{\textbf{Done}}}
+\newcommand{\partly}{\textcolor{mlvorange}{\textbf{Partial}}}
+\newcommand{\notdone}{\textcolor{mlvred}{\textbf{Not done}}}
+
+% shared TikZ styles
+\tikzset{
+  box/.style={draw,rounded corners=3pt,align=center,font=\small,minimum height=0.9cm,inner sep=4pt,fill=white},
+  key/.style={box,very thick,draw=mlvblue,fill=mlvlight},
+  arr/.style={-{Stealth[length=2.2mm]}},
+  darr/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}},
+  dep/.style={-{Straight Barb[length=1.8mm]},dashed},
+  note/.style={draw,fill=mlvlight,font=\scriptsize,align=left,inner sep=3pt},
+  ml/.style={font=\scriptsize,fill=white,inner sep=1pt},
+  part/.style={draw,thick,font=\small\bfseries,minimum width=2.4cm,minimum height=0.6cm,fill=white},
+  msg/.style={-{Stealth[length=2mm]}},
+  rep/.style={-{Stealth[length=2mm]},dashed},
+  state/.style={draw,rounded corners=7pt,minimum width=2.5cm,minimum height=0.85cm,align=center,font=\small,fill=white},
+  decision/.style={diamond,draw,aspect=2.3,align=center,font=\scriptsize,inner sep=0.5pt,fill=white},
+  act/.style={draw,rounded corners=6pt,align=center,font=\scriptsize,inner sep=3pt,fill=white,minimum height=0.65cm},
+  start/.style={circle,fill=black,minimum size=3mm,inner sep=0pt},
+  stop/.style={circle,draw,double,double distance=1.2pt,fill=black,minimum size=2.4mm,inner sep=0pt},
+  uclass/.style={draw,rectangle split,rectangle split parts=3,font=\scriptsize,inner sep=2.5pt,
+    text width=#1,rectangle split part align={center,left,left},
+    rectangle split part fill={mlvlight,white,white}},
+  uclass/.default=4.1cm,
+}
+
+% stick-figure actor for the use-case diagram
+\newcommand{\actor}[3]{% name, position, label
+  \begin{scope}[shift={#2}]
+    \draw (0,0.55) circle (0.17);
+    \draw (0,0.38) -- (0,-0.15);
+    \draw (-0.28,0.22) -- (0.28,0.22);
+    \draw (0,-0.15) -- (-0.22,-0.55);
+    \draw (0,-0.15) -- (0.22,-0.55);
+    \coordinate (#1) at (0,0.1);
+    \node[below,align=center,font=\small] at (0,-0.6) {#3};
+  \end{scope}}
+
+% one field of a byte layout: start byte, length in bytes, row y, label
+\newcommand{\bfield}[4]{%
+  \draw[fill=white] (#1,#3) rectangle ({#1+#2},{#3-0.6});
+  \node[font=\scriptsize] at ({#1+#2/2},{#3-0.3}) {#4};}
+
+\pagecolor{white}
+\begin{document}
+\begin{tikzpicture}[st/.style={box,font=\scriptsize,text width=2.1cm,minimum height=1.15cm}]
+  \node[st] (sock) at (0,0) {UDP socket\\port 51820\\(all links)};
+  \node[st] (rcv) at (2.6,0) {receiver: replay,\\decrypt, learn the\\link's address};
+  \node[st] (reo) at (5.2,0) {reorder buffer\\and NACKs};
+  \node[st] (stun) at (7.8,0) {TUN \code{mlv0}\\10.8.0.1};
+  \node[st] (nat) at (10.4,0) {NAT out of\\\code{eth0}};
+  \draw[arr] (sock) -- (rcv);
+  \draw[arr] (rcv) -- (reo);
+  \draw[arr] (reo) -- (stun);
+  \draw[darr] (stun) -- (nat);
+  \draw[darr] (nat.east) -- ++(0.7,0) node[right,font=\scriptsize]{Internet};
+  \draw[darr] (sock.west) -- ++(-0.7,0) node[left,font=\scriptsize,align=right]{client's\\links};
+
+  \node[st,text width=3.3cm] (out) at (5.2,-2.1) {\code{tun\_to\_links}: seal, choose a link with the server's scheduler};
+  \draw[arr] (stun.south) |- (out.east);
+  \draw[arr] (out.west) -| (sock.south);
+
+  \node[st,text width=2.9cm] (ses) at (1.0,-3.9) {\code{Session}: keys, replay window, link addresses, scheduler, history};
+  \node[st] (chk) at (4.4,-3.9) {\code{checker}\\every 250\,ms:\\link down?};
+  \node[st] (pairing) at (7.1,-3.9) {pairing: valid\\secret $\Rightarrow$ new\\client key};
+  \node[st] (stats) at (9.8,-3.9) {statistics line\\every 2\,s};
+  \draw[dashed] (chk.west) -- (ses.east);
+\end{tikzpicture}
+\end{document}

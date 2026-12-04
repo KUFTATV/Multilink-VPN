@@ -15,6 +15,7 @@
 //     GET  /              the page
 //     GET  /index         the project's index page (index.html), linked to and from the
 //                         dashboard
+//     GET  /figures/X.png the index page's diagrams (docs/figures, built into the program)
 //     GET  /api/state     the live numbers, as JSON
 //     POST /api/set?...   change a setting (card=..&enabled=0|1&down=..&up=..&cap_mb=.., or
 //                         reset_day=.., or card=..&reset_usage=1)
@@ -264,6 +265,13 @@ async fn handle(mut stream: TcpStream, shared: &Shared, port: u16) -> io::Result
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
+    // The diagrams of the index page are images (bytes, not text), so they are sent here.
+    if method == "GET"
+        && let Some(png) = path.strip_prefix("/figures/").and_then(figure)
+    {
+        return respond(&mut stream, "200 OK", "image/png", png).await;
+    }
+
     let (status, kind, body) = match (method, path) {
         ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
         ("GET", "/index" | "/index.html") => {
@@ -288,13 +296,40 @@ async fn handle(mut stream: TcpStream, shared: &Shared, port: u16) -> io::Result
         }
         _ => ("404 Not Found", "text/plain", "not found".into()),
     };
+    respond(&mut stream, status, kind, body.as_bytes()).await
+}
+
+/// Sends one HTTP answer: the status line, a few headers, then the body.
+async fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await
+    stream.write_all(body).await
+}
+
+/// The index page's diagrams, by file name (None for any other name, so nothing else on the PC
+/// can be asked for). They are the PNG files in docs/figures, copied into the program when it is
+/// built; scripts/publish-site.sh puts the same files next to the page online.
+fn figure(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "use-case.png" => include_bytes!("../../../docs/figures/use-case.png"),
+        "seq-aggregated-transfer.png" => {
+            include_bytes!("../../../docs/figures/seq-aggregated-transfer.png")
+        }
+        "seq-loss-recovery.png" => include_bytes!("../../../docs/figures/seq-loss-recovery.png"),
+        "seq-pairing.png" => include_bytes!("../../../docs/figures/seq-pairing.png"),
+        "client-packet-paths.png" => {
+            include_bytes!("../../../docs/figures/client-packet-paths.png")
+        }
+        "server-packet-paths.png" => {
+            include_bytes!("../../../docs/figures/server-packet-paths.png")
+        }
+        "v-model.png" => include_bytes!("../../../docs/figures/v-model.png"),
+        _ => return None,
+    })
 }
 
 /// Changes settings from a query like "card=wlan0&enabled=0&cap_mb=5000".
@@ -490,6 +525,23 @@ const INDEX: &str = include_str!("index.html");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_diagram_of_the_index_page_is_served() {
+        // Each "figures/NAME.png" the page uses must be one the program can send.
+        let names: Vec<&str> = INDEX
+            .split("figures/")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(".png").map(|(name, _)| name))
+            .filter(|name| !name.contains(char::is_whitespace))
+            .collect();
+        assert!(names.len() >= 7, "found {names:?}");
+        for name in names {
+            let png = figure(&format!("{name}.png")).unwrap_or_else(|| panic!("{name} missing"));
+            assert!(png.starts_with(b"\x89PNG"), "{name} is not a PNG");
+        }
+        assert!(figure("../client.key").is_none()); // nothing else can be asked for
+    }
 
     #[test]
     fn percent_decoding() {

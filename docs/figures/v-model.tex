@@ -1,0 +1,29 @@
+\documentclass[tikz,border=12pt]{standalone}
+\usepackage[T1]{fontenc}\usepackage{lmodern}\usepackage{xcolor}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\definecolor{mlvblue}{HTML}{2F6FDE}\definecolor{mlvorange}{HTML}{E8890C}\definecolor{ink}{HTML}{1B2430}
+\pagecolor{white}
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,
+  lvl/.style={draw=ink,rounded corners=2pt,fill=white,font=\small,align=center,text width=3.9cm,
+    execute at begin node={\hyphenpenalty=10000},
+    minimum height=0.95cm,inner sep=3pt},
+  arr/.style={-{Stealth[length=2.2mm]},thick,ink},
+  ver/.style={densely dashed,mlvblue,thick,{Stealth[length=2mm]}-{Stealth[length=2mm]}}]
+  \node[lvl] (req) at (0,4.65) {\textbf{Milestone goal}\\``Done when'' test written first};
+  \node[lvl] (des) at (1.3,3.1) {\textbf{Design}\\message format, algorithm};
+  \node[lvl] (mod) at (2.6,1.55) {\textbf{Module design}\\one file at a time};
+  \node[lvl,fill=mlvblue!10] (code) at (6.1,0) {\textbf{Code}\\Rust, explained};
+  \node[lvl] (unit) at (9.6,1.55) {\textbf{Unit tests}\\95 tests (header, replay, reorder\ldots)};
+  \node[lvl] (integ) at (10.9,3.1) {\textbf{Integration test}\\sandbox: 26 automatic checks};
+  \node[lvl] (acc) at (12.2,4.65) {\textbf{Acceptance}\\real PC + Azure VM, then commit};
+  \draw[arr] (req) -- (des); \draw[arr] (des) -- (mod); \draw[arr] (mod) -- (code);
+  \draw[arr] (code) -- (unit); \draw[arr] (unit) -- (integ); \draw[arr] (integ) -- (acc);
+  \draw[ver] (mod.east) -- (unit.west);
+  \draw[ver] (des.east) -- (integ.west);
+  \draw[ver] (req.east) -- node[above,font=\scriptsize,text=mlvblue]{checked by} (acc.west);
+  \draw[arr,mlvorange,rounded corners=8pt] (acc.north) -- ++(0,0.75) -| node[pos=0.25,above,
+    font=\scriptsize,text=mlvorange]{next milestone: requirements updated from what the real test
+    showed (M1 $\to$ M10)} (req.north);
+\end{tikzpicture}
+\end{document}

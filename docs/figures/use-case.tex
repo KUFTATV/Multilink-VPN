@@ -1,0 +1,134 @@
+\documentclass[tikz,border=12pt]{standalone}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.multipart,shapes.misc,
+  fit,calc,decorations.pathreplacing,patterns,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+% ---------------------------------------------------------------- style
+\definecolor{mlvblue}{HTML}{2E4A7D}
+\definecolor{mlvbar}{HTML}{4A6FAE}
+\definecolor{mlvlight}{HTML}{EAEEF5}
+\definecolor{mlvaad}{HTML}{D6E0F0}
+\definecolor{mlvorange}{HTML}{D9622B}
+\definecolor{mlvgreen}{HTML}{1F9D55}
+\definecolor{mlvred}{HTML}{B8362E}
+\definecolor{mlvgrey}{HTML}{8A919C}
+
+
+
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelsep=endash}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\thead}[1]{#1}
+\newcommand{\code}[1]{\texttt{#1}}
+\renewcommand{\arraystretch}{1.15}
+\usepackage{colortbl}
+
+% status marks for the requirement tables
+\newcommand{\done}{\textcolor{mlvgreen}{\textbf{Done}}}
+\newcommand{\partly}{\textcolor{mlvorange}{\textbf{Partial}}}
+\newcommand{\notdone}{\textcolor{mlvred}{\textbf{Not done}}}
+
+% shared TikZ styles
+\tikzset{
+  box/.style={draw,rounded corners=3pt,align=center,font=\small,minimum height=0.9cm,inner sep=4pt,fill=white},
+  key/.style={box,very thick,draw=mlvblue,fill=mlvlight},
+  arr/.style={-{Stealth[length=2.2mm]}},
+  darr/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}},
+  dep/.style={-{Straight Barb[length=1.8mm]},dashed},
+  note/.style={draw,fill=mlvlight,font=\scriptsize,align=left,inner sep=3pt},
+  ml/.style={font=\scriptsize,fill=white,inner sep=1pt},
+  part/.style={draw,thick,font=\small\bfseries,minimum width=2.4cm,minimum height=0.6cm,fill=white},
+  msg/.style={-{Stealth[length=2mm]}},
+  rep/.style={-{Stealth[length=2mm]},dashed},
+  state/.style={draw,rounded corners=7pt,minimum width=2.5cm,minimum height=0.85cm,align=center,font=\small,fill=white},
+  decision/.style={diamond,draw,aspect=2.3,align=center,font=\scriptsize,inner sep=0.5pt,fill=white},
+  act/.style={draw,rounded corners=6pt,align=center,font=\scriptsize,inner sep=3pt,fill=white,minimum height=0.65cm},
+  start/.style={circle,fill=black,minimum size=3mm,inner sep=0pt},
+  stop/.style={circle,draw,double,double distance=1.2pt,fill=black,minimum size=2.4mm,inner sep=0pt},
+  uclass/.style={draw,rectangle split,rectangle split parts=3,font=\scriptsize,inner sep=2.5pt,
+    text width=#1,rectangle split part align={center,left,left},
+    rectangle split part fill={mlvlight,white,white}},
+  uclass/.default=4.1cm,
+}
+
+% stick-figure actor for the use-case diagram
+\newcommand{\actor}[3]{% name, position, label
+  \begin{scope}[shift={#2}]
+    \draw (0,0.55) circle (0.17);
+    \draw (0,0.38) -- (0,-0.15);
+    \draw (-0.28,0.22) -- (0.28,0.22);
+    \draw (0,-0.15) -- (-0.22,-0.55);
+    \draw (0,-0.15) -- (0.22,-0.55);
+    \coordinate (#1) at (0,0.1);
+    \node[below,align=center,font=\small] at (0,-0.6) {#3};
+  \end{scope}}
+
+% one field of a byte layout: start byte, length in bytes, row y, label
+\newcommand{\bfield}[4]{%
+  \draw[fill=white] (#1,#3) rectangle ({#1+#2},{#3-0.6});
+  \node[font=\scriptsize] at ({#1+#2/2},{#3-0.3}) {#4};}
+
+\pagecolor{white}
+\begin{document}
+\begin{tikzpicture}[
+  uc/.style={ellipse,draw,align=center,font=\small,inner sep=1.5pt,minimum height=0.72cm},
+  rel/.style={-{Straight Barb[length=1.6mm]},dashed},
+  lab/.style={font=\scriptsize,fill=white,inner sep=1pt},
+  x=1cm,y=1cm]
+  % system boundary
+  \draw[rounded corners=4pt] (0,0.3) rectangle (9.6,-10.95);
+  \node[anchor=north west,font=\bfseries] at (0.1,0.25) {MultiLink VPN system};
+
+  % use cases
+  \node[uc,very thick,draw=mlvblue,fill=mlvlight,font=\small\bfseries,minimum width=5.4cm] (est) at (4.8,-0.85) {Connect (\code{up}): establish\\an aggregated session};
+  \node[uc] (det) at (1.7,-2.85) {Detect\\links};
+  \node[uc] (sw)  at (4.8,-2.85) {Switch\\link};
+  \node[uc] (aut) at (7.9,-2.85) {Authenticate\\(Noise IK)};
+  \node[uc,minimum width=4.4cm] (pair) at (3.6,-4.35) {Pair this PC (code)};
+  \node[uc,minimum width=4.4cm] (man)  at (3.6,-5.4) {Manage links\\(on/off, limits, caps)};
+  \node[uc,minimum width=4.4cm] (sta)  at (3.6,-6.5) {View live statistics};
+  \node[uc,minimum width=4.4cm] (dis)  at (3.6,-7.45) {Disconnect};
+  \node[uc,minimum width=4.4cm] (ins)  at (4.0,-8.65) {Install the server};
+  \node[uc,minimum width=4.4cm] (gen)  at (4.0,-9.55) {Generate a pairing code};
+  \node[uc,minimum width=4.4cm] (uni)  at (4.0,-10.45) {Uninstall the server};
+
+  % include / extend
+  \draw[rel] (est) -- node[lab]{\guillemotleft include\guillemotright} (det);
+  \draw[rel] (est) -- node[lab]{\guillemotleft include\guillemotright} (aut);
+  \draw[rel] (sw)  -- node[lab]{\guillemotleft extend\guillemotright} (est);
+  \draw[rel] (pair.east) -- node[lab,pos=0.55]{\guillemotleft include\guillemotright} (aut.south);
+
+  % actors
+  \actor{user}{(-1.6,-4.0)}{User}
+  \actor{admin}{(-1.6,-9.5)}{Administrator}
+  \actor{inet}{(11.4,-0.75)}{Internet}
+  \actor{link}{(11.4,-4.7)}{Network link}
+
+  % generalisation Administrator -> User
+  \draw[-{Triangle[open,length=3mm,width=3mm]}] (-1.6,-8.85) -- (-1.6,-5.15);
+
+  % associations
+  \draw (user) -- (est.west);
+  \foreach \u in {pair,man,sta,dis} \draw (user) -- (\u.west);
+  \foreach \u in {ins,gen,uni} \draw (admin) -- (\u.west);
+  \draw (inet) -- (est.east);
+  \draw (link) -- (det.south east);
+  \draw (link) -- (sw.south east);
+\end{tikzpicture}
+\end{document}

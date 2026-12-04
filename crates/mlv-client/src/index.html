@@ -304,6 +304,21 @@ footer.closing .wrap { display: flex; flex-direction: column; justify-content: s
   transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid var(--lane-a); }
 .mo-io.is-open > .mo-io__stage { display: none; }
 
+/* ---- Diagrams: the specification's figures, as images (served from figures/) ---- */
+main > section.diagrams { height: auto; min-height: 100svh; }
+.diagrams .lead { max-width: 60ch; }
+.fig-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 48px 0 0; padding: 0; list-style: none; }
+.fig-grid li { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.fig-grid li.wide { grid-column: 1 / -1; }
+.fig-grid li.wide img { max-width: 820px; }
+.fig-grid a.shot { display: grid; place-items: center; flex: 1; background: #fff; border: 1px solid var(--line);
+  border-radius: var(--r-lg); padding: 24px; transition: border-color .25s var(--ease); }
+.fig-grid a.shot:hover { border-color: var(--p-ink); }
+.fig-grid img { width: 100%; height: auto; max-height: 520px; object-fit: contain; }
+.fig-grid h3 { margin: 0; }
+.fig-grid p { margin: 4px 0 0; font-size: 16px; line-height: 1.5; color: var(--p-muted); max-width: 60ch; }
+@media (max-width: 760px) { .fig-grid { grid-template-columns: minmax(0, 1fr); } .fig-grid a.shot { padding: 12px; } }
+
 /* ---- Smaller screens ---- */
 @media (max-width: 1023px) {
   /* A section grows with what it holds, at least one screen; its picture stretches to its
@@ -401,6 +416,7 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
       <li><a href="#protocol">Protocol</a></li>
       <li><a href="#setup">Setup</a></li>
       <li><a href="#in-action">In action</a></li>
+      <li><a href="#diagrams">Diagrams</a></li>
       <li><a href="#results">Results</a></li>
     </ul>
     <div class="nav__end">
@@ -705,6 +721,44 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
   </div>
 </section>
 
+<!-- 9b. Diagrams: the specification's figures (PNG files in figures/, opened full size on click). -->
+<section class="diagrams" id="diagrams">
+  <div class="wrap">
+    <h2>MultiLink in diagrams</h2>
+    <p class="lead">The figures from the project&rsquo;s specification. Select one to open it full size.</p>
+    <ul class="fig-grid">
+      <li>
+        <a class="shot" href="figures/use-case.png" target="_blank" rel="noopener"><img src="figures/use-case.png" alt="Use cases" loading="lazy" decoding="async"></a>
+        <div><h3>Use cases</h3><p>What the user and the administrator do; finding links, encryption and switching links happen inside &ldquo;Connect&rdquo;.</p></div>
+      </li>
+      <li>
+        <a class="shot" href="figures/seq-aggregated-transfer.png" target="_blank" rel="noopener"><img src="figures/seq-aggregated-transfer.png" alt="One transfer over two links" loading="lazy" decoding="async"></a>
+        <div><h3>One transfer over two links</h3><p>Packets 2 and 3 cross on different links; the receiver holds 3 until 2 arrives, then delivers 1, 2, 3 in order.</p></div>
+      </li>
+      <li>
+        <a class="shot" href="figures/seq-loss-recovery.png" target="_blank" rel="noopener"><img src="figures/seq-loss-recovery.png" alt="Recovering a lost packet" loading="lazy" decoding="async"></a>
+        <div><h3>Recovering a lost packet</h3><p>Packet 11 is lost: the PC asks for it, and the server re-sends the same encrypted bytes on another link.</p></div>
+      </li>
+      <li>
+        <a class="shot" href="figures/seq-pairing.png" target="_blank" rel="noopener"><img src="figures/seq-pairing.png" alt="Pairing a PC, then connecting" loading="lazy" decoding="async"></a>
+        <div><h3>Pairing a PC, then connecting</h3><p>A one-time code carries the server&rsquo;s key and a secret; the secret travels inside the encrypted handshake.</p></div>
+      </li>
+      <li>
+        <a class="shot" href="figures/client-packet-paths.png" target="_blank" rel="noopener"><img src="figures/client-packet-paths.png" alt="Inside the client" loading="lazy" decoding="async"></a>
+        <div><h3>Inside the client</h3><p>One task per job: the virtual network card, the scheduler, one socket per link, reordering, probes and the dashboard.</p></div>
+      </li>
+      <li>
+        <a class="shot" href="figures/server-packet-paths.png" target="_blank" rel="noopener"><img src="figures/server-packet-paths.png" alt="Inside the server" loading="lazy" decoding="async"></a>
+        <div><h3>Inside the server</h3><p>One UDP port for every link: check, decrypt, reorder, then out to the Internet through NAT.</p></div>
+      </li>
+      <li class="wide">
+        <a class="shot" href="figures/v-model.png" target="_blank" rel="noopener"><img src="figures/v-model.png" alt="How it was built: an incremental V-model" loading="lazy" decoding="async"></a>
+        <div><h3>How it was built: an incremental V-model</h3><p>Each of the ten milestones had its test written first, then unit tests, the 26 sandbox checks and a real test on real links.</p></div>
+      </li>
+    </ul>
+  </div>
+</section>
+
 <!-- 10. Results: the figure (liquid-type) and the measured table. -->
 <section class="results" id="results">
   <div class="wrap">
@@ -749,7 +803,7 @@ html:not(.on-client) .only-local, .on-client .only-web { display: none !importan
       </div>
       <div>
         <h3>Project</h3>
-        <ul><li><a href="#how">How it works</a></li><li><a href="#protocol">Protocol</a></li></ul>
+        <ul><li><a href="#how">How it works</a></li><li><a href="#protocol">Protocol</a></li><li><a href="#diagrams">Diagrams</a></li></ul>
       </div>
       <div>
         <h3>Measured</h3>

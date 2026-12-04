@@ -18,12 +18,15 @@ trap 'rm -rf "$WORK"' EXIT
 
 gh repo clone "$SITE_REPO" "$WORK/site" -- --quiet
 cp crates/mlv-client/src/index.html "$WORK/site/index.html"
+# The page's diagrams (the client serves the same files at /figures/).
+mkdir -p "$WORK/site/figures"
+cp docs/figures/*.png "$WORK/site/figures/"
 cd "$WORK/site"
-if git diff --quiet; then
+git add index.html figures
+if git diff --cached --quiet; then
   echo "The page online is already up to date."
   exit 0
 fi
-git add index.html
 git commit --quiet -m "Update the index page from the MultiLink VPN repository"
 git push --quiet
 echo "Pushed. The page updates at https://kuftatv.github.io/multilink-vpn-site/ within a minute or two."
